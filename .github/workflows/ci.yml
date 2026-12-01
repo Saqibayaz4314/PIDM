@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run lint
+
+  test:
+    runs-on: windows-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+      - run: npm ci
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1
+      - run: npm test
+      - run: npm run test:ui
+
+  build:
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+      - run: npm ci
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1
+      - run: npm run assets
+      - run: npm run pack:dir
+      - run: node scripts/smoke-packaged.cjs release/win-unpacked/PIDM.exe

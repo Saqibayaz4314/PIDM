@@ -12,7 +12,8 @@
     "src/**/*",
     "web/**/*",
     "package.json",
-    "assets/**/*"
+    "assets/**/*",
+    "tools/**/*"
   ],
   "extraResources": [
     {
@@ -25,8 +26,7 @@
       "filter": [
         "LICENSE",
         "README.txt",
-        "bin/ffmpeg.exe",
-        "bin/ffprobe.exe"
+        "bin/ffmpeg.exe"
       ]
     },
     {
@@ -42,6 +42,10 @@
       "filter": [
         "**/*"
       ]
+    },
+    {
+      "from": "tools/pidm_downloader.py",
+      "to": "tools/pidm_downloader.py"
     }
   ],
   "win": {
@@ -67,6 +71,7 @@
     "deleteAppDataOnUninstall": false,
     "differentialPackage": false,
     "artifactName": "PIDM-Setup-${version}-${arch}.${ext}",
+    "include": "distribution/installer.nsh",
     "installerIcon": "assets/pidm.ico",
     "uninstallerIcon": "assets/pidm.ico",
     "installerHeaderIcon": "assets/pidm.ico"

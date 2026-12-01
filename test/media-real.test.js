@@ -14,16 +14,18 @@ test('concurrent identical video jobs keep temporary files isolated and never ov
   const manager = new DownloadManager(root);
   try {
     await manager.init();
-    const ids = await Promise.all([manager.add(source.url, undefined, 4, 'video'), manager.add(source.url, undefined, 4, 'video')]);
+    const id1 = await manager.add(source.url, 'media-1.mp4', 4, 'video');
+    await assert.rejects(() => manager.add(source.url, 'media-1.mp4', 4, 'video'), /already in the list/);
+    const id2 = await manager.add(source.url, 'media-2.mp4', 4, 'video');
+    const ids = [id1, id2];
     const deadline = Date.now() + 20000;
     while (ids.some(id => ['queued', 'downloading'].includes(manager.jobs.get(id).status)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
     await Promise.allSettled([...manager.activeRuns.values()]);
-    assert.deepEqual(ids.map(id => manager.jobs.get(id).status).sort(), ['completed', 'failed']);
-    const winner = ids.map(id => manager.jobs.get(id)).find(job => job.status === 'completed');
-    const failed = ids.map(id => manager.jobs.get(id)).find(job => job.status === 'failed');
-    assert.match(failed.error, /already exists/);
-    await manager.remove(failed.id);
-    assert.deepEqual(await readFile(join(root, winner.name)), source.bytes);
+    assert.deepEqual(ids.map(id => manager.jobs.get(id).status).sort(), ['completed', 'completed']);
+    const job1 = manager.jobs.get(id1);
+    const job2 = manager.jobs.get(id2);
+    assert.deepEqual(await readFile(join(root, job1.name)), source.bytes);
+    assert.deepEqual(await readFile(join(root, job2.name)), source.bytes);
   } finally {
     await manager.close(); source.server.closeAllConnections();
     await new Promise(resolve => source.server.close(resolve));

@@ -3,6 +3,7 @@ const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createServer } = require('node:http');
 const { mkdtemp, readFile, rm } = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const { join, dirname, resolve } = require('node:path');
 const { tmpdir, homedir } = require('node:os');
 const { randomUUID } = require('node:crypto');
@@ -15,7 +16,7 @@ async function main() {
   const root = await mkdtemp(join(tmpdir(), 'personal-packaged-smoke-'));
   const marker = `personal-smoke-${randomUUID()}`;
   const downloadRoot = join(homedir(), 'Downloads', 'Personal Downloader');
-  const environment = { ...process.env, PATH: join(process.env.SystemRoot || 'C:\\Windows', 'System32') };
+  const environment = { ...process.env, PATH: join(process.env.SystemRoot || 'C:\\Windows', 'System32'), PIDM_ALLOW_PRIVATE_URLS: '1' };
   delete environment.NODE_OPTIONS;
   delete environment.ELECTRON_RUN_AS_NODE;
   const url = 'http://127.0.0.1:17341/';
@@ -58,7 +59,9 @@ async function main() {
       await new Promise(complete => setTimeout(complete, 100));
     }
     assert.ok(ready, 'Packaged app did not start its local server');
-    token = await readFile(join(downloadRoot, '.api-token'), 'utf8');
+    const userDataDir = join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'personal-downloader');
+    const tokenPath = existsSync(join(userDataDir, '.api-token')) ? join(userDataDir, '.api-token') : join(downloadRoot, '.api-token');
+    token = await readFile(tokenPath, 'utf8');
     const sourceUrl = `http://127.0.0.1:${source.address().port}/${marker}.mpd`;
     const formats = await api('media/formats', { url: sourceUrl });
     assert.ok(formats.qualities.some(quality => quality.value === 720));
@@ -75,10 +78,10 @@ async function main() {
     assert.equal(current.status, 'completed');
     assert.ok(current.name.includes(marker));
     finalPath = join(downloadRoot, current.name);
-    const probe = await execute(join(tools, 'ffprobe.exe'), ['-v', 'error', '-show_entries', 'stream=codec_type,height', '-of', 'json', finalPath], { windowsHide: true });
-    const streams = JSON.parse(probe.stdout).streams;
-    assert.equal(streams.find(stream => stream.codec_type === 'video').height, 720);
-    assert.ok(streams.some(stream => stream.codec_type === 'audio'));
+    const probe = await execute(join(tools, 'ffmpeg.exe'), ['-hide_banner', '-i', finalPath], { windowsHide: true }).catch(err => err);
+    const probeOutput = (probe.stdout || '') + (probe.stderr || '');
+    assert.ok(/Video:.*(?:1280x720|720)/i.test(probeOutput), 'Expected video stream with 720 resolution');
+    assert.ok(/Audio:/i.test(probeOutput), 'Expected merged audio stream');
     const extension = JSON.parse(await readFile(join(resources, 'browser-extension', 'manifest.json'), 'utf8'));
     assert.equal(extension.manifest_version, 3);
     await api(`jobs/${jobId}/remove`, {});

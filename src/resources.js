@@ -7,6 +7,7 @@ export function runtimeResources({ resourcesPath = process.resourcesPath, defaul
   return {
     extractor: join(root, 'bin', 'yt-dlp.exe'),
     ffmpeg: join(root, 'bin', 'ffmpeg-9.0.2-essentials_build', 'bin'),
-    extension: join(root, packaged ? 'browser-extension' : 'extension')
+    extension: join(root, packaged ? 'browser-extension' : 'extension'),
+    pythonDownloader: join(root, 'tools', 'pidm_downloader.py')
   };
 }

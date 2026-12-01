@@ -28,7 +28,7 @@ test('quality list contains only observed non-DRM video resolutions', () => {
   ]);
   assert.deepEqual(choices.map(choice => choice.value), ['best', 2160, 1440, 1080, 480]);
   assert.equal(choices[1].label, '2160p (4K)');
-  assert.deepEqual(qualityChoices([{ vcodec: 'h264' }]), [{ value: 'best', label: 'Best available' }]);
+  assert.deepEqual(qualityChoices([{ vcodec: 'h264' }]), [{ value: 'best', label: 'Best available', note: 'Let yt-dlp choose the optimal stream' }]);
   assert.throws(() => qualityChoices(null));
 });
 

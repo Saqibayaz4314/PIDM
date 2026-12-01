@@ -1,1 +1,180 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PIDM — Browser connection</title><link rel="icon" href="icons/pidm-32.png"><script src="theme.js"></script><link rel="stylesheet" href="shared.css"><link rel="stylesheet" href="choose.css"><script type="module" src="options.js"></script></head><body><main class="extension-card"><header class="extension-header"><div class="brand"><img src="icons/pidm-48.png" width="36" height="36" alt=""><span><strong>PIDM</strong><small>Browser connect</small></span></div><div class="theme-switch" role="group" aria-label="Appearance"><button data-theme-choice="light" aria-label="Light theme"><svg class="icon"><use href="icons.svg#sun"/></svg></button><button data-theme-choice="dark" aria-label="Dark theme"><svg class="icon"><use href="icons.svg#moon"/></svg></button></div></header><div class="extension-content"><span class="dialog-kicker">AUTOMATIC CONNECTION</span><h1>Open PIDM. You’re connected.</h1><p class="setup-intro">Keep the PIDM desktop app open on this computer. Your browser connects automatically when you download.</p><button type="button" id="reconnect" class="button primary"><svg class="icon"><use href="icons.svg#refresh"/></svg>Retry connection</button><p id="status" class="extension-status" role="status"></p></div><footer class="extension-footer"><svg class="icon"><use href="icons.svg#shield"/></svg>Your browser cookies are never copied</footer></main></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PIDM — Browser Extension Settings</title>
+  <link rel="icon" href="icons/pidm-32.png">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="options.css">
+  <script type="module" src="options.js"></script>
+</head>
+<body class="options-body">
+  <div class="options-container">
+    <header class="options-header">
+      <div class="options-brand">
+        <img src="icons/pidm-48.png" width="34" height="34" alt="PIDM">
+        <div>
+          <strong>PIDM</strong>
+          <small>Browser Extension Settings</small>
+        </div>
+      </div>
+      <div class="options-header-actions">
+        <span class="status-pill" id="header-conn-pill">
+          <i class="status-dot"></i><span id="header-conn-text">Checking…</span>
+        </span>
+        <div class="theme-switch" role="group" aria-label="Appearance">
+          <button type="button" data-theme-choice="light" title="Light theme"><svg class="icon"><use href="icons.svg#sun"/></svg></button>
+          <button type="button" data-theme-choice="dark" title="Dark theme"><svg class="icon"><use href="icons.svg#moon"/></svg></button>
+          <button type="button" data-theme-choice="system" title="System theme"><svg class="icon"><use href="icons.svg#monitor"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <main class="options-main">
+      <div class="options-nav" role="tablist">
+        <button type="button" class="nav-tab active" data-tab="general">
+          <svg class="icon"><use href="icons.svg#gear"/></svg><span>General</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="interception">
+          <svg class="icon"><use href="icons.svg#download"/></svg><span>Interception</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="exclusions">
+          <svg class="icon"><use href="icons.svg#shield"/></svg><span>File Types &amp; Exclusions</span>
+        </button>
+        <button type="button" class="nav-tab" data-tab="connection">
+          <svg class="icon"><use href="icons.svg#browser"/></svg><span>Connection</span>
+        </button>
+      </div>
+
+      <div class="options-content">
+        <!-- GENERAL TAB -->
+        <section class="tab-pane active" id="pane-general">
+          <h2 class="pane-title">General Preferences</h2>
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-integration-enabled"><strong>Enable Browser Integration</strong></label>
+              <p>Allows the extension to detect videos, audio, images and links on web pages.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-integration-enabled" checked><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-notifications"><strong>Desktop Notifications</strong></label>
+              <p>Show notifications when downloads complete or fail.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-notifications" checked><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-media-hover"><strong>Show Hover Buttons on Media Players</strong></label>
+              <p>Display the floating "Download this video" button over detected video and audio elements.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-media-hover" checked><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-link-hover"><strong>Show Hover Bar on Download Links</strong></label>
+              <p>Display an IDM-style bar when hovering over downloadable files and archives.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-link-hover" checked><span class="slider"></span></label>
+          </div>
+        </section>
+
+        <!-- INTERCEPTION TAB -->
+        <section class="tab-pane" id="pane-interception">
+          <h2 class="pane-title">Download Interception</h2>
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-interception-enabled"><strong>Intercept Browser Downloads</strong></label>
+              <p>Automatically capture file downloads initiated in your browser and send them to PIDM.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-interception-enabled" checked><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-show-confirm"><strong>Show Download Confirmation Dialog</strong></label>
+              <p>Prompt with destination, filename, and connection options before starting intercepted downloads.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-show-confirm" checked><span class="slider"></span></label>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <label for="set-auto-download"><strong>Auto-Start Eligible Downloads</strong></label>
+              <p>Start downloading immediately in the background without showing any confirmation dialog.</p>
+            </div>
+            <label class="toggle"><input type="checkbox" id="set-auto-download"><span class="slider"></span></label>
+          </div>
+        </section>
+
+        <!-- EXCLUSIONS TAB -->
+        <section class="tab-pane" id="pane-exclusions">
+          <h2 class="pane-title">File Types &amp; Exclusions</h2>
+          <div class="form-group">
+            <label for="set-supported-types"><strong>Supported File Extensions</strong></label>
+            <p class="field-help">Comma-separated file extensions that PIDM should intercept (e.g. <code>zip, rar, 7z, exe, msi, mp4, mkv, pdf, iso</code>). Use <code>*</code> to capture all supported downloadable extensions.</p>
+            <input type="text" id="set-supported-types" class="text-input" spellcheck="false" placeholder="* or zip, rar, exe, mp4...">
+          </div>
+
+          <div class="form-group">
+            <label for="set-excluded-types"><strong>Excluded File Extensions</strong></label>
+            <p class="field-help">Extensions that should never be intercepted by PIDM (e.g. <code>crx, xpi, torrent</code>).</p>
+            <input type="text" id="set-excluded-types" class="text-input" spellcheck="false" placeholder="crx, xpi, torrent">
+          </div>
+
+          <div class="form-group">
+            <label for="set-excluded-sites"><strong>Excluded Websites &amp; Domains</strong></label>
+            <p class="field-help">One domain per line. Downloads from these sites will be handled natively by your browser.</p>
+            <textarea id="set-excluded-sites" class="text-area" rows="4" spellcheck="false" placeholder="example.com&#10;internal.company.net"></textarea>
+          </div>
+        </section>
+
+        <!-- CONNECTION TAB -->
+        <section class="tab-pane" id="pane-connection">
+          <h2 class="pane-title">Desktop Connection</h2>
+          <div class="conn-box">
+            <div class="conn-status-row">
+              <span class="status-pill large" id="conn-status-pill">
+                <i class="status-dot"></i><span id="conn-status-label">Checking connection…</span>
+              </span>
+              <button type="button" id="reconnect" class="button primary">
+                <svg class="icon"><use href="icons.svg#refresh"/></svg><span>Check Connection</span>
+              </button>
+            </div>
+            <p id="status" class="conn-description" role="status">Keep the PIDM desktop app open on this computer. Your browser connects automatically.</p>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>Open Desktop Application</strong>
+              <p>Bring the PIDM desktop window to the front or launch it.</p>
+            </div>
+            <button type="button" id="btn-launch-desktop" class="button secondary">
+              <svg class="icon"><use href="icons.svg#browser"/></svg><span>Open PIDM</span>
+            </button>
+          </div>
+
+          <div class="privacy-note">
+            <svg class="icon"><use href="icons.svg#shield"/></svg>
+            <span>Your browser cookies and personal passwords are never transmitted. PIDM operates strictly over secure local loopback.</span>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <footer class="options-footer">
+      <button type="button" id="btn-reset" class="button danger">Reset to Defaults</button>
+      <div class="footer-right">
+        <span id="save-indicator" class="save-indicator" hidden>Settings saved ✓</span>
+        <button type="button" id="btn-save" class="button primary">Save Settings</button>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

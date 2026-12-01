@@ -216,14 +216,16 @@ test('positioned partials resume across restart and restart cleanly after a vali
   assert.deepEqual(await readFile(join(root, 'restart.bin')), bytes);
 });
 
-test('an existing final file is never overwritten and removing the failed job preserves it', async t => {
+test('an existing final file is never overwritten; the new copy gets a numbered name', async t => {
   const { root, manager, url } = await setup(t, (request, response) => range(request, response));
   await writeFile(join(root, 'keep.bin'), 'keep me');
   const id = await manager.add(url + '/collision', 'keep.bin');
-  await wait(() => manager.jobs.get(id).status === 'failed');
-  assert.match(manager.jobs.get(id).error, /already exists/);
-  await manager.remove(id);
+  await finished(manager, id);
+  const job = manager.jobs.get(id);
+  assert.equal(job.status, 'completed');
+  assert.equal(job.name, 'keep (2).bin');
   assert.equal(await readFile(join(root, 'keep.bin'), 'utf8'), 'keep me');
+  assert.deepEqual(await readFile(join(root, 'keep (2).bin')), data);
   assert.deepEqual(await readdir(join(root, '.parts')), []);
 });
 

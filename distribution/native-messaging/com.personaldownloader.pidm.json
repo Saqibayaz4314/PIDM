@@ -1,0 +1,9 @@
+{
+  "name": "com.personaldownloader.pidm",
+  "description": "PIDM Native Messaging Host",
+  "path": "pidm-native-host.bat",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://gdidlebocdbpeoecpociegenlcalfgif/"
+  ]
+}

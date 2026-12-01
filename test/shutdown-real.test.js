@@ -14,7 +14,7 @@ test('service shutdown cancels and awaits an in-flight real metadata extraction'
   let app;
   try {
     await new Promise(resolve => source.listen(0, '127.0.0.1', resolve));
-    app = await startServer({ root, listenPort: 0 });
+    app = await startServer({ root, listenPort: 0, allowPrivateUrls: true });
     const pending = fetch(app.url + 'api/media/formats', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Download-Token': app.token }, body: JSON.stringify({ url: 'http://127.0.0.1:' + source.address().port + '/held.mp4' }), signal: AbortSignal.timeout(15000) }).then(response => response.text(), () => null);
     await requested;
     const started = Date.now();

@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readdir, stat } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 import { runtimeResources } from './resources.js';
 
@@ -22,7 +22,7 @@ export function mediaMode(url, requested = 'auto') {
   return requested === 'auto' ? 'direct' : requested;
 }
 
-export function mediaInput(url, { mediaUrl, userAgent } = {}) {
+export function mediaInput(url, { mediaUrl, userAgent, referer } = {}) {
   const parsed = new URL(url);
   if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Only HTTP and HTTPS URLs are supported');
   let source;
@@ -31,7 +31,8 @@ export function mediaInput(url, { mediaUrl, userAgent } = {}) {
     if (!['http:', 'https:'].includes(source.protocol)) throw new Error('Media URL must use HTTP or HTTPS');
   }
   if (userAgent !== undefined && (typeof userAgent !== 'string' || /[\r\n]/.test(userAgent) || userAgent.length > 1024)) throw new Error('Invalid browser user agent');
-  return { url: parsed.href, mediaUrl: source?.href, userAgent };
+  if (referer !== undefined && (typeof referer !== 'string' || /[\r\n]/.test(referer) || referer.length > 2048)) throw new Error('Invalid browser referer');
+  return { url: parsed.href, mediaUrl: source?.href, userAgent, referer };
 }
 
 export function mediaSource(input) {
@@ -60,20 +61,22 @@ export function formatSelection(quality = 'best', merging = true) {
 
 export function qualityChoices(formats) {
   if (!Array.isArray(formats)) throw new Error('Video engine returned an invalid format list');
-  const heights = new Set();
+  const heights = new Map();
   for (const format of formats) {
     if (!format || typeof format !== 'object' || format.has_drm || format.vcodec === 'none') continue;
-    if (Number.isSafeInteger(format.height) && format.height > 0) heights.add(format.height);
+    if (Number.isSafeInteger(format.height) && format.height > 0) {
+      const existing = heights.get(format.height);
+      if (!existing || (format.vcodec && !existing.vcodec)) heights.set(format.height, format);
+    }
   }
   const names = new Map([[1440, '1440p (2K/QHD)'], [2160, '2160p (4K)'], [4320, '4320p (8K)']]);
-  return [{ value: 'best', label: 'Best available' }, ...[...heights].sort((left, right) => right - left).map(height => ({ value: height, label: names.get(height) || `${height}p` }))];
+  return [{ value: 'best', label: 'Best available', note: 'Let yt-dlp choose the optimal stream' }, ...[...heights.keys()].sort((left, right) => right - left).map(height => ({ value: height, label: names.get(height) || `${height}p`, note: `${height}p resolution` }))];
 }
 
 async function runEngine(args, { signal, command = defaultCommand, commandPrefix = [], onLine }) {
   signal.throwIfAborted();
   if (!existsSync(command)) throw new Error('Video support is not installed. Run npm run setup:media');
   const environment = { ...process.env };
-  if (process.versions.electron) environment.ELECTRON_RUN_AS_NODE = '1';
   const child = spawn(command, [...commandPrefix, '--ignore-config', '--no-playlist', '--encoding', 'utf-8', '--js-runtimes', `node:${process.execPath}`, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: environment });
   const buffers = new Map();
   let lastError = '';
@@ -127,6 +130,17 @@ function browserHeaders({ referer, userAgent }) {
   return [...(referer ? ['--referer', referer] : []), ...(userAgent ? ['--user-agent', userAgent] : [])];
 }
 
+let ffmpegValid = null;
+export function ffmpegAvailable() {
+  if (ffmpegValid !== null) return ffmpegValid;
+  const ffmpeg = join(ffmpegDirectory, 'ffmpeg.exe');
+  try {
+    const result = spawnSync(ffmpeg, ['-version'], { windowsHide: true, timeout: 15000, encoding: 'utf8' });
+    ffmpegValid = result.status === 0 && /ffmpeg version/i.test(result.stdout || '');
+  } catch { ffmpegValid = false; }
+  return ffmpegValid;
+}
+
 export async function inspectMedia(url, { mediaUrl, userAgent, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
   const input = mediaInput(url, { mediaUrl, userAgent });
   const source = mediaSource(input);
@@ -143,12 +157,12 @@ export async function inspectMedia(url, { mediaUrl, userAgent, signal = AbortSig
     if (line.startsWith('PD_FORMATS:')) formats = JSON.parse(line.slice('PD_FORMATS:'.length));
   } });
   if (!info || typeof info.title !== 'string') throw new Error('Video engine did not report video details');
-  return { title: info.title, qualities: qualityChoices(formats), mergingAvailable: existsSync(join(ffmpegDirectory, 'ffmpeg.exe')) };
+  return { title: info.title, qualities: qualityChoices(formats), mergingAvailable: ffmpegAvailable() };
 }
 
 export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, userAgent, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {
   if (!Number.isInteger(fragments) || fragments < 1 || fragments > 4) throw new Error('Video fragment connections must be 1-4');
-  const merging = existsSync(join(ffmpegDirectory, 'ffmpeg.exe'));
+  const merging = ffmpegAvailable();
   if (videoQuality(quality) !== 'best' && !merging) throw new Error('Quality selection needs FFmpeg. Run npm run setup:ffmpeg');
   let reportedPath;
   await runEngine([
@@ -180,6 +194,25 @@ export async function downloadMedia(url, { root, signal, quality = 'best', fragm
   const output = resolve(root, reportedPath);
   const parent = `${resolve(root)}${sep}`;
   if (!output.toLowerCase().startsWith(parent.toLowerCase())) throw new Error('Video output escaped the download directory');
-  const size = (await stat(output)).size;
+  let size;
+  try {
+    size = (await stat(output)).size;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const found = await locateOutput(root);
+    if (!found) throw new Error(merging
+      ? 'The video engine skipped audio/video merging because FFmpeg is broken or missing. Run: npm run setup:ffmpeg'
+      : 'The video engine finished without leaving an output file');
+    size = found.size;
+    return { name: basename(found.path), size };
+  }
   return { name: basename(output), size };
+}
+
+async function locateOutput(root) {
+  const names = await readdir(root);
+  const candidates = names.filter(name => !/\.(part|ytdl|temp|download)$/i.test(name) && !/\.f\d{1,5}\./i.test(name));
+  if (candidates.length !== 1) return null;
+  const path = join(root, candidates[0]);
+  return { path, size: (await stat(path)).size };
 }

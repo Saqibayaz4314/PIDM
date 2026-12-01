@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>PIDM — Download Manager</title>
+  <link rel="icon" href="icons/pidm-32.png">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body class="popup-body">
+  <header class="popup-header">
+    <div class="popup-brand">
+      <img src="icons/pidm-32.png" width="24" height="24" alt="PIDM">
+      <div class="popup-brand-text">
+        <strong>PIDM</strong>
+        <small>Download Manager</small>
+      </div>
+    </div>
+    <div class="popup-header-right">
+      <span class="popup-status-pill" id="conn-pill" title="Desktop app status">
+        <i class="status-dot"></i><span id="conn-text">Checking…</span>
+      </span>
+      <div class="theme-switch mini" role="group" aria-label="Theme">
+        <button type="button" data-theme-choice="light" title="Light theme"><svg class="icon"><use href="icons.svg#sun"/></svg></button>
+        <button type="button" data-theme-choice="dark" title="Dark theme"><svg class="icon"><use href="icons.svg#moon"/></svg></button>
+        <button type="button" data-theme-choice="system" title="System theme"><svg class="icon"><use href="icons.svg#monitor"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="popup-stats">
+    <div class="popup-stat-card">
+      <div class="popup-stat-label"><svg class="icon"><use href="icons.svg#speed"/></svg><span>Speed</span></div>
+      <b class="popup-stat-value" id="stat-speed">0 B/s</b>
+    </div>
+    <div class="popup-stat-card">
+      <div class="popup-stat-label"><svg class="icon"><use href="icons.svg#download"/></svg><span>Active</span></div>
+      <b class="popup-stat-value" id="stat-active">0</b>
+    </div>
+    <div class="popup-stat-card">
+      <div class="popup-stat-label"><svg class="icon"><use href="icons.svg#clock"/></svg><span>Queued</span></div>
+      <b class="popup-stat-value" id="stat-queued">0</b>
+    </div>
+  </div>
+
+  <section class="popup-section">
+    <div class="popup-section-head">
+      <span>RECENT DOWNLOADS</span>
+      <span class="popup-total-count" id="total-count">0 files</span>
+    </div>
+    <div class="popup-jobs" id="popup-jobs">
+      <div class="popup-empty" id="popup-empty">
+        <svg class="icon empty-icon"><use href="icons.svg#download"/></svg>
+        <p>No active or recent downloads</p>
+      </div>
+    </div>
+  </section>
+
+  <footer class="popup-footer">
+    <button type="button" class="button primary small" id="btn-open-manager">
+      <svg class="icon"><use href="icons.svg#browser"/></svg><span>Open Manager</span>
+    </button>
+    <button type="button" class="button secondary small" id="btn-reconnect" hidden>
+      <svg class="icon"><use href="icons.svg#refresh"/></svg><span>Reconnect</span>
+    </button>
+    <button type="button" class="button secondary small" id="btn-open-settings" title="Extension Settings">
+      <svg class="icon"><use href="icons.svg#gear"/></svg><span>Settings</span>
+    </button>
+  </footer>
+</body>
+</html>

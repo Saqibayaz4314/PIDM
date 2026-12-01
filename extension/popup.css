@@ -1,0 +1,358 @@
+:root {
+  --navy-bg: #10264A;
+  --navy-light: #173B70;
+  --navy-line: #224883;
+}
+
+body.popup-body {
+  width: 380px;
+  min-height: 400px;
+  max-height: 580px;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 13px;
+  user-select: none;
+  overflow: hidden;
+}
+
+.popup-header {
+  background: var(--navy-bg);
+  color: #ffffff;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--navy-line);
+}
+
+.popup-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popup-brand img {
+  border-radius: 4px;
+}
+
+.popup-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.popup-brand-text strong {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+}
+
+.popup-brand-text small {
+  font-size: 10px;
+  color: #9cb3d8;
+}
+
+.popup-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popup-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+.popup-status-pill.online i {
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.3);
+}
+
+.popup-status-pill.offline i {
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.3);
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.theme-switch.mini button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.theme-switch.mini button:hover,
+.theme-switch.mini button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
+
+.theme-switch.mini svg {
+  width: 13px;
+  height: 13px;
+}
+
+.popup-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.popup-stat-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.popup-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.popup-stat-label svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0.8;
+}
+
+.popup-stat-value {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.popup-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.popup-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.5px;
+}
+
+.popup-total-count {
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.popup-jobs {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.popup-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.popup-empty .empty-icon {
+  width: 32px;
+  height: 32px;
+  margin-bottom: 8px;
+  opacity: 0.5;
+}
+
+.popup-empty p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.popup-job {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.popup-job:hover {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.popup-job-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.popup-job-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.popup-job-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.popup-job-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.popup-job-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.popup-job-sub {
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.popup-job-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.popup-job-btn {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.popup-job-btn:hover {
+  background: var(--line);
+  color: var(--text);
+}
+
+.popup-job-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+.popup-job-bar {
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.popup-job-fill {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+
+.popup-job[data-status="completed"] .popup-job-fill {
+  background: var(--good);
+}
+
+.popup-job[data-status="paused"] .popup-job-fill {
+  background: #a855f7;
+}
+
+.popup-job[data-status="queued"] .popup-job-fill {
+  background: var(--warning);
+}
+
+.popup-job[data-status="failed"] .popup-job-fill {
+  background: var(--bad);
+}
+
+.popup-footer {
+  padding: 10px 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.button.small {
+  padding: 7px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.button.small svg {
+  width: 14px;
+  height: 14px;
+}

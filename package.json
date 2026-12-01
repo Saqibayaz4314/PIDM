@@ -13,15 +13,20 @@
     "setup:media": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1",
     "setup:ffmpeg": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1",
     "test": "node --test",
+    "lint": "eslint src/ web/ extension/ scripts/ --ext .js,.cjs,.mjs",
     "pack:dir": "node scripts/prepare-release.cjs && electron-builder --config electron-builder.json --win --x64 --dir --publish never",
     "dist": "node scripts/prepare-release.cjs && electron-builder --config electron-builder.json --win nsis --x64 --publish never",
+    "build:extension": "node scripts/build-extension.cjs",
+    "register:native-host": "node scripts/register-native-host.cjs",
     "test:packaged": "node scripts/smoke-packaged.cjs",
     "assets": "electron scripts/generate-assets.cjs",
-    "test:ui": "electron scripts/verify-ui.cjs",
-    "bench:downloads": "node scripts/benchmark-downloads.mjs"
+    "test:ui": "node scripts/verify-state.cjs && electron scripts/verify-ui.cjs && electron scripts/verify-controls.cjs && electron scripts/verify-settings.cjs",
+    "bench:downloads": "node scripts/benchmark-downloads.mjs",
+    "corresponding-source": "node scripts/corresponding-source.cjs"
   },
   "devDependencies": {
     "electron": "^45.0.0",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.0",
+    "eslint": "^9.10.0"
   }
 }

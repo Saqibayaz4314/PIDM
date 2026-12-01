@@ -2,43 +2,608 @@
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>PIDM — Download Manager</title><link rel="icon" type="image/svg+xml" href="/logo.svg">
+  <title>Ultra Download Manager — Faster. Smarter. Reliable.</title><link rel="icon" type="image/svg+xml" href="/logo.svg">
   <script src="/theme.js"></script><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script>
 </head>
 <body data-token="__TOKEN__">
-  <div class="app-shell">
-    <aside class="sidebar">
-      <a class="brand" href="/" aria-label="PIDM home"><img src="/logo.svg" alt="" width="38" height="38"><span><strong>PIDM</strong><small>Download manager</small></span></a>
-      <div class="nav-label">LIBRARY</div>
-      <nav aria-label="Download filters">
-        <button class="nav-item selected" data-filter="all" aria-current="page"><svg class="icon"><use href="/icons.svg#grid"/></svg><span>All downloads</span><b data-count="all">0</b></button>
-        <button class="nav-item" data-filter="active"><svg class="icon"><use href="/icons.svg#download"/></svg><span>In progress</span><b data-count="active">0</b></button>
-        <button class="nav-item" data-filter="completed"><svg class="icon"><use href="/icons.svg#check"/></svg><span>Completed</span><b data-count="completed">0</b></button>
+  <header class="titlebar">
+    <div class="tb-brand">
+      <img src="/logo.svg" alt="" width="30" height="30">
+      <span class="tb-title"><strong>Ultra Download Manager</strong><small>Faster. Smarter. Reliable.</small></span>
+      <span class="tb-version" id="app-version">__VERSION__</span>
+    </div>
+    <div class="tb-drag"></div>
+    <div class="tb-actions">
+      <span class="tb-pill" id="connection" title="Connection to the download engine"><i></i><span>Connected</span></span>
+      <div class="tb-theme" role="group" aria-label="Appearance">
+        <button class="tb-icon" data-theme-choice="light" title="Light theme" aria-label="Light theme"><svg class="icon"><use href="/icons.svg#sun"/></svg></button>
+        <button class="tb-icon" data-theme-choice="dark" title="Dark theme" aria-label="Dark theme"><svg class="icon"><use href="/icons.svg#moon"/></svg></button>
+        <button class="tb-icon" data-theme-choice="system" title="Match system theme" aria-label="Match system theme"><svg class="icon"><use href="/icons.svg#monitor"/></svg></button>
+      </div>
+      <button class="tb-icon" id="open-settings" title="Settings" aria-label="Settings"><svg class="icon"><use href="/icons.svg#gear"/></svg></button>
+      <div class="tb-sep"></div>
+      <div class="tb-window">
+        <button class="tb-icon" id="win-minimize" title="Minimize" aria-label="Minimize"><svg class="icon"><use href="/icons.svg#minimize"/></svg></button>
+        <button class="tb-icon" id="win-maximize" title="Maximize" aria-label="Maximize"><svg class="icon"><use href="/icons.svg#maximize"/></svg></button>
+        <button class="tb-icon close" id="win-close" title="Close" aria-label="Close"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <nav class="menubar" aria-label="Application menu">
+    <div class="menu-item" data-menu="file"><button type="button" class="menu-title" aria-haspopup="true" aria-expanded="false">File</button>
+      <div class="menu-drop" hidden>
+        <button type="button" class="menu-entry" id="menu-add-url"><svg class="icon"><use href="/icons.svg#link"/></svg>Add URL…<span class="menu-kbd">Ctrl+N</span></button>
+        <button type="button" class="menu-entry" id="menu-batch"><svg class="icon"><use href="/icons.svg#download"/></svg>Add Batch Download…<span class="menu-kbd">Ctrl+B</span></button>
+        <div class="menu-sep"></div>
+        <button type="button" class="menu-entry" id="menu-import"><svg class="icon"><use href="/icons.svg#upload"/></svg>Import Downloads…</button>
+        <button type="button" class="menu-entry" id="menu-export"><svg class="icon"><use href="/icons.svg#save"/></svg>Export Downloads…</button>
+        <div class="menu-sep"></div>
+        <button type="button" class="menu-entry" id="menu-exit"><svg class="icon"><use href="/icons.svg#power"/></svg>Exit</button>
+      </div>
+    </div>
+    <div class="menu-item" data-menu="downloads"><button type="button" class="menu-title" aria-haspopup="true" aria-expanded="false">Downloads</button>
+      <div class="menu-drop" hidden>
+        <button type="button" class="menu-entry" id="menu-resume"><svg class="icon"><use href="/icons.svg#play"/></svg>Resume</button>
+        <button type="button" class="menu-entry" id="menu-pause"><svg class="icon"><use href="/icons.svg#pause"/></svg>Pause</button>
+        <button type="button" class="menu-entry" id="menu-stop"><svg class="icon"><use href="/icons.svg#stop"/></svg>Stop</button>
+        <button type="button" class="menu-entry" id="menu-delete"><svg class="icon"><use href="/icons.svg#trash"/></svg>Delete<span class="menu-kbd">Del</span></button>
+        <div class="menu-sep"></div>
+        <button type="button" class="menu-entry" id="menu-properties"><svg class="icon"><use href="/icons.svg#file"/></svg>Properties<span class="menu-kbd">Enter</span></button>
+        <button type="button" class="menu-entry" id="menu-open-file"><svg class="icon"><use href="/icons.svg#play"/></svg>Open File</button>
+        <button type="button" class="menu-entry" id="menu-open-folder"><svg class="icon"><use href="/icons.svg#folder"/></svg>Open Folder</button>
+      </div>
+    </div>
+    <div class="menu-item" data-menu="view"><button type="button" class="menu-title" aria-haspopup="true" aria-expanded="false">View</button>
+      <div class="menu-drop" hidden>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="view-toolbar" checked><span class="menu-check"></span>Toolbar</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="view-sidebar" checked><span class="menu-check"></span>Sidebar</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="view-statusbar" checked><span class="menu-check"></span>Status Bar</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="view-compact"><span class="menu-check"></span>Compact Mode</label>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Theme</div>
+        <button type="button" class="menu-entry" id="view-theme-light" data-theme-choice="light"><span class="menu-check"></span>Light</button>
+        <button type="button" class="menu-entry" id="view-theme-dark" data-theme-choice="dark"><span class="menu-check"></span>Dark</button>
+        <button type="button" class="menu-entry" id="view-theme-system" data-theme-choice="system"><span class="menu-check"></span>System</button>
+        <div class="menu-sep"></div>
+        <div class="menu-label">Columns</div>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-num" checked><span class="menu-check"></span>Number</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-size" checked><span class="menu-check"></span>Size</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-status" checked><span class="menu-check"></span>Status</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-progress" checked><span class="menu-check"></span>Progress</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-speed" checked><span class="menu-check"></span>Speed</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-eta" checked><span class="menu-check"></span>Time Left</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-category" checked><span class="menu-check"></span>Category</label>
+        <label class="menu-entry menu-checkable"><input type="checkbox" id="col-date" checked><span class="menu-check"></span>Date Added</label>
+      </div>
+    </div>
+    <div class="menu-item" data-menu="tools"><button type="button" class="menu-title" aria-haspopup="true" aria-expanded="false">Tools</button>
+      <div class="menu-drop" hidden>
+        <button type="button" class="menu-entry" id="menu-scheduler"><svg class="icon"><use href="/icons.svg#calendar"/></svg>Scheduler</button>
+        <button type="button" class="menu-entry" id="menu-queue-manager"><svg class="icon"><use href="/icons.svg#layers"/></svg>Queue Manager</button>
+        <button type="button" class="menu-entry" id="menu-grabber"><svg class="icon"><use href="/icons.svg#globe"/></svg>Site Grabber</button>
+        <button type="button" class="menu-entry" id="menu-speed-limit"><svg class="icon"><use href="/icons.svg#speed"/></svg>Speed Limiter</button>
+        <div class="menu-sep"></div>
+        <button type="button" class="menu-entry" id="menu-history"><svg class="icon"><use href="/icons.svg#history"/></svg>Download History</button>
+        <button type="button" class="menu-entry" id="open-diagnostics"><svg class="icon"><use href="/icons.svg#shield"/></svg>Diagnostics</button>
+        <button type="button" class="menu-entry" id="open-analytics"><svg class="icon"><use href="/icons.svg#chart"/></svg>Analytics</button>
+        <button type="button" class="menu-entry" id="menu-integration"><svg class="icon"><use href="/icons.svg#browser"/></svg>Browser Integration</button>
+      </div>
+    </div>
+    <div class="menu-item" data-menu="help"><button type="button" class="menu-title" aria-haspopup="true" aria-expanded="false">Help</button>
+      <div class="menu-drop" hidden>
+        <button type="button" class="menu-entry" id="menu-docs"><svg class="icon"><use href="/icons.svg#question"/></svg>Documentation</button>
+        <button type="button" class="menu-entry" id="menu-about"><svg class="icon"><use href="/icons.svg#info"/></svg>About PIDM</button>
+        <button type="button" class="menu-entry" id="menu-updates"><svg class="icon"><use href="/icons.svg#refresh"/></svg>Check for Updates</button>
+      </div>
+    </div>
+  </nav>
+  <div class="toolbar" id="toolbar" aria-label="Main toolbar">
+    <button class="tool-button primary" id="tb-add-url" type="button" title="Add a new download (Ctrl+N)"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Add URL</span></button>
+    <button class="tool-button" id="tb-batch" type="button" title="Add multiple links at once (Ctrl+B)"><svg class="icon"><use href="/icons.svg#download"/></svg><span>Batch</span></button>
+    <span class="tool-sep"></span>
+    <button class="tool-button" id="tb-resume" type="button" title="Resume selected downloads"><svg class="icon"><use href="/icons.svg#play"/></svg><span>Resume</span></button>
+    <button class="tool-button" id="tb-pause" type="button" title="Pause selected downloads"><svg class="icon"><use href="/icons.svg#pause"/></svg><span>Pause</span></button>
+    <button class="tool-button" id="tb-stop" type="button" title="Stop selected downloads"><svg class="icon"><use href="/icons.svg#stop"/></svg><span>Stop</span></button>
+    <button class="tool-button" id="tb-stop-all" type="button" title="Pause every active download"><svg class="icon"><use href="/icons.svg#stop"/></svg><span>Stop All</span></button>
+    <span class="tool-sep"></span>
+    <button class="tool-button danger" id="tb-delete" type="button" title="Remove selected downloads from the list (Del)"><svg class="icon"><use href="/icons.svg#trash"/></svg><span>Delete</span></button>
+    <button class="tool-button danger" id="tb-delete-all" type="button" title="Remove all downloads from the list"><svg class="icon"><use href="/icons.svg#trash"/></svg><span>Delete All</span></button>
+    <span class="tool-sep"></span>
+    <button class="tool-button" id="tb-scheduler" type="button" title="Schedule start and pause times"><svg class="icon"><use href="/icons.svg#calendar"/></svg><span>Scheduler</span></button>
+    <button class="tool-button" id="tb-grabber" type="button" title="Collect resources from a website"><svg class="icon"><use href="/icons.svg#globe"/></svg><span>Grabber</span></button>
+    <button class="tool-button" id="tb-settings" type="button" title="Preferences"><svg class="icon"><use href="/icons.svg#gear"/></svg><span>Settings</span></button>
+    <button class="tool-button" id="tb-history" type="button" title="Download history"><svg class="icon"><use href="/icons.svg#history"/></svg><span>History</span></button>
+    <span class="tool-spacer"></span>
+    <div class="search-box">
+      <select id="search-scope" title="Search scope" aria-label="Search scope">
+        <option value="all">Everything</option>
+        <option value="name">File name</option>
+        <option value="url">URL</option>
+        <option value="category">Category</option>
+        <option value="status">Status</option>
+      </select>
+      <svg class="icon"><use href="/icons.svg#search"/></svg>
+      <input id="search" type="search" placeholder="Search downloads" aria-label="Search downloads">
+      <button id="search-clear" type="button" title="Clear search" aria-label="Clear search" hidden><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+  </div>
+  <div class="main-area">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-actions">
+        <button class="icon-button" id="add-category" type="button" title="Create category" aria-label="Create category"><svg class="icon"><use href="/icons.svg#plus"/></svg></button>
+        <button class="icon-button" id="sidebar-collapse" type="button" title="Collapse sidebar" aria-label="Collapse sidebar"><svg class="icon"><use href="/icons.svg#chevron-left"/></svg></button>
+      </div>
+      <nav class="side-nav" aria-label="Download filters">
+        <div class="nav-label">DOWNLOADS</div>
+        <button class="nav-item" data-filter="all"><svg class="icon"><use href="/icons.svg#grid"/></svg><span>All Downloads</span><b data-count="all">0</b></button>
+        <button class="nav-item" data-filter="downloading"><svg class="icon"><use href="/icons.svg#download"/></svg><span>Downloading</span><b data-count="downloading">0</b></button>
+        <button class="nav-item" data-filter="queued"><svg class="icon"><use href="/icons.svg#clock"/></svg><span>Queued</span><b data-count="queued">0</b></button>
         <button class="nav-item" data-filter="paused"><svg class="icon"><use href="/icons.svg#pause"/></svg><span>Paused</span><b data-count="paused">0</b></button>
+        <button class="nav-item" data-filter="completed"><svg class="icon"><use href="/icons.svg#check"/></svg><span>Completed</span><b data-count="completed">0</b></button>
         <button class="nav-item" data-filter="failed"><svg class="icon"><use href="/icons.svg#alert"/></svg><span>Failed</span><b data-count="failed">0</b></button>
       </nav>
-      <div class="sidebar-bottom"><button class="nav-item" data-open-integration><svg class="icon"><use href="/icons.svg#browser"/></svg><span>Browser integration</span></button><div class="local-note"><svg class="icon"><use href="/icons.svg#shield"/></svg><span>Saved on your device<small>No cloud account needed</small></span></div></div>
+      <nav class="side-nav" aria-label="Download categories">
+        <div class="nav-label">CATEGORIES</div>
+        <button class="nav-item" data-category="documents"><svg class="icon"><use href="/icons.svg#file"/></svg><span>Documents</span><b data-count="cat-documents">0</b></button>
+        <button class="nav-item" data-category="music"><svg class="icon"><use href="/icons.svg#music"/></svg><span>Music</span><b data-count="cat-music">0</b></button>
+        <button class="nav-item" data-category="videos"><svg class="icon"><use href="/icons.svg#film"/></svg><span>Videos</span><b data-count="cat-videos">0</b></button>
+        <button class="nav-item" data-category="programs"><svg class="icon"><use href="/icons.svg#package"/></svg><span>Programs</span><b data-count="cat-programs">0</b></button>
+        <button class="nav-item" data-category="archives"><svg class="icon"><use href="/icons.svg#archive"/></svg><span>Archives</span><b data-count="cat-archives">0</b></button>
+        <button class="nav-item" data-category="images"><svg class="icon"><use href="/icons.svg#image"/></svg><span>Images</span><b data-count="cat-images">0</b></button>
+        <button class="nav-item" data-category="other"><svg class="icon"><use href="/icons.svg#more"/></svg><span>Other</span><b data-count="cat-other">0</b></button>
+        <div id="custom-categories"></div>
+      </nav>
+      <div class="side-footer">
+        <button class="nav-item" data-open-integration><svg class="icon"><use href="/icons.svg#browser"/></svg><span>Browser integration</span></button>
+        <div class="local-note"><svg class="icon"><use href="/icons.svg#shield"/></svg><span>Saved on your device<small>No cloud account needed</small></span></div>
+      </div>
     </aside>
-    <main class="workspace">
-      <header class="page-header"><div><h1 id="page-title">All downloads</h1><p>Manage your files and video downloads.</p></div><div class="header-actions"><button class="icon-button" data-open-integration title="Browser setup" aria-label="Browser setup"><svg class="icon"><use href="/icons.svg#browser"/></svg></button><span class="connection" id="connection"><i></i>Connected</span><div class="theme-switch" role="group" aria-label="Appearance"><button data-theme-choice="light" title="Light theme" aria-label="Light theme"><svg class="icon"><use href="/icons.svg#sun"/></svg></button><button data-theme-choice="dark" title="Dark theme" aria-label="Dark theme"><svg class="icon"><use href="/icons.svg#moon"/></svg></button></div></div></header>
-      <section class="composer" aria-labelledby="new-heading">
-        <div class="section-heading"><h2 id="new-heading">New download</h2><span>Files &amp; videos</span></div>
-        <form id="add-form">
-          <label class="sr-only" for="url">Download URL</label>
-          <div class="add-row"><div class="url-input"><svg class="icon"><use href="/icons.svg#link"/></svg><input id="url" type="url" placeholder="Paste a file or video link…" required autocomplete="off"></div><button id="inspect-video" class="button secondary" type="button"><svg class="icon"><use href="/icons.svg#film"/></svg><span>Video qualities</span></button><button class="button primary" id="add-download" type="submit"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Add download</span></button></div>
-          <div class="download-options"><div><label for="mode">Type</label><select id="mode"><option value="auto">Automatic</option><option value="direct">Direct file</option><option value="video">Video page</option></select></div><div><label for="segments">Connections</label><select id="segments" title="Maximum connections: files up to 8; supported video streams up to 4."><option>1</option><option>2</option><option selected>4</option><option>8</option></select></div><span class="options-hint">Choose video quality before downloading.</span></div>
-          <div id="video-options" class="quality-panel" hidden><svg class="icon"><use href="/icons.svg#film"/></svg><div><strong id="video-title"></strong><p id="quality-note"></p></div><label class="sr-only" for="quality">Video quality</label><select id="quality"><option value="best">Best available</option></select></div>
-        </form>
-        <div id="message" class="message" role="status" aria-live="polite" hidden></div>
-      </section>
-      <section class="library" aria-label="Downloads">
-        <div class="library-toolbar"><div class="library-heading"><h2>Downloads</h2><span id="count">0 files</span></div><div class="search-box"><svg class="icon"><use href="/icons.svg#search"/></svg><input id="search" type="search" placeholder="Search downloads" aria-label="Search downloads"></div></div>
-        <div class="list-heading" aria-hidden="true"><span>FILE NAME</span><span>STATUS &amp; SIZE</span><span>ACTIONS</span></div>
-        <div id="jobs"></div>
-        <div id="empty-state" class="empty-state" hidden><div class="empty-illustration"><svg class="empty-tray" viewBox="0 0 100 88" fill="none"><rect x="29" y="8" width="43" height="49" rx="6" fill="var(--surface)" stroke="var(--line)" stroke-width="2"/><path d="M40 22h20M40 30h15" stroke="var(--line)" stroke-width="3" stroke-linecap="round"/><path d="m19 45-9 25a8 8 0 0 0 8 10h65a8 8 0 0 0 8-10l-9-25H64l-4 12H41l-4-12Z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/><path d="M50 36v24m-8-8 8 8 8-8" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div><h3 id="empty-title">Ready when you are</h3><p id="empty-copy">Paste a link above to start your first download.</p></div>
-        <footer class="library-footer"><span id="library-summary">Your download library</span><span>PIDM <span id="app-version">__VERSION__</span></span></footer>
+    <div class="sidebar-edge" id="sidebar-expand" title="Show sidebar" hidden><button class="icon-button" type="button" aria-label="Show sidebar"><svg class="icon"><use href="/icons.svg#chevron-right"/></svg></button></div>
+    <main class="content">
+      <div id="queues-bar" class="queues-bar" aria-label="Download queues" hidden></div>
+      <section class="table-card" aria-label="Downloads">
+        <div class="table-head" id="table-head" role="row">
+          <div class="col col-check" data-col="check"><input type="checkbox" id="select-all" title="Select all" aria-label="Select all downloads"></div>
+          <div class="col" data-col="num">#</div>
+          <button class="col sortable" data-col="name" data-sort="name" type="button">File Name<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="size" data-sort="size" type="button">Size<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="status" data-sort="status" type="button">Status<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="progress" data-sort="progress" type="button">Progress<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="speed" data-sort="speed" type="button">Speed<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="eta" data-sort="eta" type="button">Time Left<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="category" data-sort="category" type="button">Category<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <button class="col sortable" data-col="date" data-sort="date" type="button">Date Added<span class="sort-arrow"></span><span class="col-resizer" title="Drag to resize"></span></button>
+          <div class="col col-actions" data-col="actions" hidden><span id="count">0 files</span></div>
+        </div>
+        <div class="table-scroll" id="table-scroll">
+          <div class="table-spacer" id="table-spacer"></div>
+          <div id="jobs" role="rowgroup"></div>
+          <div id="empty-state" class="empty-state" hidden>
+            <div class="empty-illustration"><svg class="empty-tray" viewBox="0 0 100 88" fill="none"><rect x="29" y="8" width="43" height="49" rx="6" fill="var(--surface)" stroke="var(--line)" stroke-width="2"/><path d="M40 22h20M40 30h15" stroke="var(--line)" stroke-width="3" stroke-linecap="round"/><path d="m19 45-9 25a8 8 0 0 0 8 10h65a8 8 0 0 0 8-10l-9-25H64l-4 12H41l-4-12Z" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/><path d="M50 36v24m-8-8 8 8 8-8" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+            <h3 id="empty-title">Ready when you are</h3>
+            <p id="empty-copy">Use Add URL to start your first download.</p>
+          </div>
+        </div>
       </section>
     </main>
   </div>
-  <dialog id="integration-dialog"><div class="dialog-heading"><div><span class="dialog-kicker">PIDM CONNECT</span><h2>Bring downloads into your browser</h2></div><button class="icon-button" id="close-integration" title="Close" aria-label="Close browser integration"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div><p class="dialog-intro">Add the PIDM extension to Chrome or Edge. Then send files and choose video qualities without leaving your browser.</p><ol class="setup-steps"><li><span>1</span><div><strong>Load the browser extension</strong><p>Open the extension folder. In your browser's Extensions page, enable Developer mode and choose Load unpacked.</p><button class="button secondary" id="open-extension" type="button"><svg class="icon"><use href="/icons.svg#folder"/></svg>Open extension folder</button></div></li><li><span>2</span><div><strong>Open PIDM</strong><p>Keep this desktop app open. The extension connects automatically; no setup code is needed.</p></div></li><li><span>3</span><div><strong>You're ready to download</strong><p>Refresh your video page, then use the PIDM toolbar icon or the button over the player.</p></div></li></ol><p id="integration-status" role="status" class="dialog-status"></p></dialog>
-</body></html>
+  <footer class="status-bar" id="status-bar">
+    <span class="status-item"><i class="status-dot" id="sb-dot"></i><span id="sb-status">Ready</span></span>
+    <span class="status-item" title="Current transfer speed"><svg class="icon speed-icon"><use href="/icons.svg#arrow-down"/></svg><b id="speed-text">0 B/s</b></span>
+    <span class="status-item" title="Active downloads"><svg class="icon active-icon"><use href="/icons.svg#download"/></svg><span id="sb-active">0 active</span></span>
+    <span class="status-item" title="Waiting downloads"><svg class="icon queued-icon"><use href="/icons.svg#clock"/></svg><span id="sb-queued">0 queued</span></span>
+    <span class="status-item" title="Data transferred this session"><svg class="icon trans-icon"><use href="/icons.svg#database"/></svg><span id="sb-downloaded">0 B downloaded</span></span>
+    <span class="status-item" title="Download library" id="library-summary">0 files</span>
+    <span class="status-spacer"></span>
+    <div class="mini-graph" id="mini-graph" aria-label="Bandwidth history" title="Bandwidth history"></div>
+    <span class="status-item" id="sb-network" title="Network status"><svg class="icon net-icon"><use href="/icons.svg#globe"/></svg><span>Network: Connected</span></span>
+  </footer>
+
+  <dialog id="add-dialog" class="dialog add-dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">NEW DOWNLOAD</span><h2>Add download</h2></div><button class="icon-button" id="close-add" type="button" title="Close" aria-label="Close add dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <form id="add-form" novalidate>
+        <div class="field"><label for="url">Link</label>
+          <div class="paste-row">
+            <div class="url-input"><svg class="icon"><use href="/icons.svg#link"/></svg><input id="url" type="url" placeholder="https://example.com/file.zip" required autocomplete="off" spellcheck="false"></div>
+            <button class="button secondary" id="paste-url" type="button"><svg class="icon"><use href="/icons.svg#copy"/></svg>Paste</button>
+            <button class="button secondary" id="inspect-video" type="button"><svg class="icon"><use href="/icons.svg#film"/></svg><span>Video qualities</span></button>
+          </div>
+          <p class="meta-note" id="url-meta" hidden></p>
+        </div>
+        <div class="add-grid">
+          <div class="field"><label for="mode">Type</label><select id="mode" class="input"><option value="auto">Automatic</option><option value="direct">Direct file</option><option value="video">Video page</option></select></div>
+          <div class="field"><label for="add-category-select">Category</label><select id="add-category-select" class="input"><option value="">Automatic</option></select></div>
+          <div class="field"><label for="segments">Connections</label><select id="segments" class="input" title="Maximum connections: files up to 8; supported video streams up to 4."><option>1</option><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
+          <div class="field"><label for="queue">Queue</label><select id="queue" class="input" title="Queues control how many downloads run together and can be paused as a group."><option value="main">Main</option><option value="video">Video</option><option value="music">Music</option><option value="night">Night</option></select></div>
+          <div class="field"><label for="add-priority">Priority</label><select id="add-priority" class="input"><option value="1">High</option><option value="0" selected>Normal</option><option value="-1">Low</option></select></div>
+          <label class="option-check add-start"><input type="checkbox" id="start-immediately" checked><span>Start immediately</span></label>
+        </div>
+        <div class="field"><label for="add-destination">Destination</label>
+          <div class="paste-row"><input id="add-destination" class="input" readonly placeholder="Default downloads folder"><button class="button secondary" id="browse-destination" type="button"><svg class="icon"><use href="/icons.svg#folder"/></svg>Browse</button></div>
+        </div>
+        <details class="add-advanced"><summary><svg class="icon"><use href="/icons.svg#tool"/></svg>Advanced options</summary>
+          <div class="add-grid">
+            <div class="field"><label for="checksum">SHA-256 checksum (optional)</label><input id="checksum" class="input checksum-input" placeholder="64 hex characters" spellcheck="false" autocomplete="off"></div>
+            <div class="field"><label for="speed-limit">Global speed limit (KB/s, 0 = unlimited)</label><div class="option-row"><input id="speed-limit" class="input width-150" type="number" min="0" placeholder="0"><button id="set-speed-limit" class="button secondary option-button" type="button">Apply</button></div></div>
+            <div class="field"><label for="schedule-at">Start queued downloads at</label><div class="option-row"><input id="schedule-at" class="input width-150" type="datetime-local"><button id="set-schedule" class="button secondary option-button" type="button">Apply</button></div></div>
+            <label class="option-check"><input type="checkbox" id="use-python"><span>Use high-speed Python downloader</span></label>
+            <label class="option-check"><input type="checkbox" id="auto-shutdown"><span>Auto-shutdown after all downloads</span></label>
+          </div>
+        </details>
+        <div id="video-options" class="quality-panel hidden"><svg class="icon"><use href="/icons.svg#film"/></svg><div><strong id="video-title"></strong><p id="quality-note"></p></div><label class="sr-only" for="quality">Video quality</label><select id="quality" class="input"><option value="best">Best available</option></select><div class="quality-hint hidden" id="quality-hint">Smart selection: PIDM picks the best matching stream for your choice.</div></div>
+        <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+      </form>
+    </div>
+    <div class="dialog-actions"><button class="button secondary" id="cancel-add" type="button">Cancel</button><button class="button primary" id="add-download" type="submit" form="add-form"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Add &amp; Download</span></button></div>
+  </dialog>
+
+  <dialog id="batch-dialog" class="dialog add-dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">BATCH DOWNLOAD</span><h2>Add multiple links</h2></div><button class="icon-button" id="close-batch" type="button" title="Close" aria-label="Close batch dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <textarea id="batch-urls" rows="8" spellcheck="false" placeholder="One link per line — images, videos, music, documents, archives, installers…"></textarea>
+      <div class="batch-row"><span id="batch-count" class="batch-count">0 links</span><span class="meta-note">Up to 200 links. Duplicates are skipped.</span></div>
+    </div>
+    <div class="dialog-actions"><button class="button secondary" id="cancel-batch" type="button">Cancel</button><button class="button primary" id="batch-add" type="button"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Add all</span></button></div>
+  </dialog>
+
+  <dialog id="progress-dialog" class="dialog progress-dialog">
+    <div class="dialog-heading"><div class="progress-heading-wrap"><div class="file-icon" id="progress-file-icon"><svg class="icon"><use href="/icons.svg#download"/></svg></div><div><span class="dialog-kicker">DOWNLOAD</span><h2 id="progress-name">Download</h2></div></div><button class="icon-button" id="close-progress" type="button" title="Close" aria-label="Close progress window"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="progress-top">
+        <span class="progress-percent" id="progress-percent">0%</span>
+        <span class="progress-meta" id="progress-downloaded">0 B</span>
+      </div>
+      <div class="progress-meter" id="progress-meter"><i></i></div>
+      <div class="progress-meta">
+        <div class="pm"><label>Speed</label><b id="progress-speed">—</b></div>
+        <div class="pm"><label>Average</label><b id="progress-avg">—</b></div>
+        <div class="pm"><label>Time left</label><b id="progress-eta">—</b></div>
+        <div class="pm"><label>Connections</label><b id="progress-segments">—</b></div>
+        <div class="pm"><label>Queue</label><b id="progress-queue">—</b></div>
+        <div class="pm"><label>Category</label><b id="progress-category">—</b></div>
+      </div>
+      <div class="speed-chart" id="progress-chart" aria-label="Download speed history"></div>
+      <details class="add-advanced progress-segments-panel" id="progress-segments-panel">
+        <summary><svg class="icon"><use href="/icons.svg#layers"/></svg><span>Connection &amp; segment details</span></summary>
+        <div class="progress-parts-list" id="progress-parts-list"></div>
+      </details>
+      <p class="dialog-status" id="progress-status" role="status"></p>
+    </div>
+    <div class="dialog-actions progress-actions">
+      <button class="button secondary" id="progress-details-toggle" type="button"><svg class="icon"><use href="/icons.svg#chevron-right"/></svg><span>&gt; Details</span></button>
+      <div class="progress-actions-right">
+        <button class="button secondary" id="progress-open-folder" type="button" hidden><svg class="icon"><use href="/icons.svg#folder"/></svg><span>Open folder</span></button>
+        <button class="button primary" id="progress-pause" type="button"><svg class="icon"><use href="/icons.svg#pause"/></svg><span>Pause</span></button>
+        <button class="button success" id="progress-resume" type="button"><svg class="icon"><use href="/icons.svg#play"/></svg><span>Resume</span></button>
+        <button class="button danger" id="progress-cancel" type="button"><svg class="icon"><use href="/icons.svg#close"/></svg><span>Cancel</span></button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="completed-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">DOWNLOAD COMPLETE</span><h2 id="completed-title">Finished</h2></div><button class="icon-button" id="close-completed" type="button" title="Close" aria-label="Close completion dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body"><p class="dialog-intro" id="completed-summary"></p></div>
+    <div class="dialog-actions">
+      <button class="button primary" id="completed-open-file" type="button"><svg class="icon"><use href="/icons.svg#play"/></svg><span>Open file</span></button>
+      <button class="button secondary" id="completed-open-folder" type="button"><svg class="icon"><use href="/icons.svg#folder"/></svg><span>Open folder</span></button>
+      <button class="button secondary" id="completed-copy-path" type="button"><svg class="icon"><use href="/icons.svg#copy"/></svg><span>Copy path</span></button>
+    </div>
+    <label class="option-check dialog-note"><input type="checkbox" id="completed-suppress-check"><span>Don't show this dialog again for this session</span></label>
+  </dialog>
+
+  <dialog id="error-dialog" class="dialog">
+    <div class="dialog-heading"><div class="progress-heading-wrap"><div class="file-icon error-icon"><svg class="icon"><use href="/icons.svg#alert"/></svg></div><div><span class="dialog-kicker error-kicker">DOWNLOAD FAILED</span><h2 id="error-title">Download failed</h2></div></div><button class="icon-button" id="close-error" type="button" title="Close" aria-label="Close error dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-intro error-reason" id="error-reason"></p>
+      <p class="meta-note error-url" id="error-url"></p>
+    </div>
+    <div class="dialog-actions">
+      <button class="button secondary" id="error-details" type="button"><svg class="icon"><use href="/icons.svg#file"/></svg><span>View details</span></button>
+      <button class="button primary" id="error-retry" type="button"><svg class="icon"><use href="/icons.svg#refresh"/></svg><span>Retry</span></button>
+      <button class="button secondary" id="error-close" type="button"><span>Close</span></button>
+    </div>
+  </dialog>
+
+  <dialog id="properties-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">PROPERTIES</span><h2 id="properties-title">Download details</h2></div><button class="icon-button" id="close-properties" type="button" title="Close" aria-label="Close properties"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body"><dl class="properties-list" id="properties-list"></dl></div>
+  </dialog>
+
+  <dialog id="diagnostics-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">SYSTEM</span><h2>Diagnostics</h2></div><button class="icon-button" id="close-diagnostics" type="button" title="Close" aria-label="Close diagnostics"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body"><dl class="properties-list" id="diagnostics-list"></dl><p class="dialog-status" id="diagnostics-status" role="status"></p></div>
+  </dialog>
+
+  <dialog id="analytics-dialog" class="dialog analytics-dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">ACTIVITY</span><h2>Download analytics</h2></div><button class="icon-button" id="close-analytics" type="button" title="Close" aria-label="Close analytics"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="analytics-summary" id="analytics-summary"></div>
+      <h3 class="analytics-heading">Last 14 days</h3>
+      <div class="chart" id="daily-chart" aria-label="Daily downloaded bytes bar chart"></div>
+      <h3 class="analytics-heading">Categories</h3>
+      <div class="chart" id="category-chart" aria-label="Category distribution bar chart"></div>
+    </div>
+    <div class="dialog-actions"><button class="button secondary" id="export-csv" type="button"><svg class="icon"><use href="/icons.svg#download"/></svg><span>Export CSV</span></button><button class="button secondary" id="export-json" type="button"><svg class="icon"><use href="/icons.svg#download"/></svg><span>Export JSON</span></button></div>
+  </dialog>
+
+  <dialog id="history-dialog" class="dialog history-window">
+    <div class="dialog-heading"><div class="progress-heading-wrap"><div class="file-icon" id="history-icon"><svg class="icon"><use href="/icons.svg#clock"/></svg></div><div><span class="dialog-kicker">PREVIOUS DOWNLOADS</span><h2>Download History</h2></div></div><button class="icon-button" id="close-history" type="button" title="Close" aria-label="Close history"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="history-toolbar">
+        <div class="search-box"><svg class="icon"><use href="/icons.svg#search"/></svg><input id="history-search" type="search" placeholder="Search history..." aria-label="Search history"></div>
+        <div class="history-tabs" id="history-tabs" role="tablist">
+          <button type="button" class="hist-tab-btn active" data-tab="all">All <span id="hist-tab-all-cnt">(0)</span></button>
+          <button type="button" class="hist-tab-btn" data-tab="completed">Completed <span id="hist-tab-comp-cnt">(0)</span></button>
+          <button type="button" class="hist-tab-btn" data-tab="failed">Failed <span id="hist-tab-fail-cnt">(0)</span></button>
+        </div>
+        <select id="history-filter" class="input" hidden><option value="all">All downloads</option><option value="completed">Completed</option><option value="failed">Failed</option></select>
+      </div>
+      <div class="history-list" id="history-list"></div>
+      <div class="history-bottom-bar">
+        <span class="meta-note" id="history-count"></span>
+        <span class="status-spacer"></span>
+        <button class="button danger small" id="history-clear" type="button"><svg class="icon"><use href="/icons.svg#trash"/></svg><span>Clear History</span></button>
+        <button class="button secondary small" id="history-export" type="button"><svg class="icon"><use href="/icons.svg#download"/></svg><span>Export…</span></button>
+      </div>
+      <p class="dialog-status" id="history-status" role="status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="dialog settings-window">
+    <div class="dialog-heading"><div><span class="dialog-kicker">PREFERENCES</span><h2>Settings</h2></div><button class="icon-button" id="close-settings" type="button" title="Close" aria-label="Close settings"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings pages">
+        <button type="button" data-settings-page="general" class="selected"><svg class="icon"><use href="/icons.svg#gear"/></svg>General</button>
+        <button type="button" data-settings-page="downloads"><svg class="icon"><use href="/icons.svg#download"/></svg>Downloads</button>
+        <button type="button" data-settings-page="connection"><svg class="icon"><use href="/icons.svg#speed"/></svg>Connection</button>
+        <button type="button" data-settings-page="proxy"><svg class="icon"><use href="/icons.svg#globe"/></svg>Proxy</button>
+        <button type="button" data-settings-page="appearance"><svg class="icon"><use href="/icons.svg#sun"/></svg>Appearance</button>
+        <button type="button" data-settings-page="notifications"><svg class="icon"><use href="/icons.svg#bell"/></svg>Notifications</button>
+        <button type="button" data-settings-page="schedule"><svg class="icon"><use href="/icons.svg#calendar"/></svg>Schedule</button>
+        <button type="button" data-settings-page="advanced"><svg class="icon"><use href="/icons.svg#tool"/></svg>Advanced</button>
+      </nav>
+      <div class="settings-pages">
+        <section class="settings-page" data-page="general">
+          <h3 class="settings-heading">General Settings</h3>
+          <label class="option-check"><input type="checkbox" id="set-launch-at-login"><span>Start with Windows</span></label>
+          <label class="option-check"><input type="checkbox" id="set-start-minimized"><span>Minimize to system tray</span></label>
+          <label class="option-check"><input type="checkbox" id="set-close-to-tray"><span>Close to tray</span></label>
+          <label class="option-check"><input type="checkbox" id="set-show-panel" checked><span>Show download panel</span></label>
+          <label class="option-check"><input type="checkbox" id="set-notifications-gen" checked><span>Enable notifications</span></label>
+          <label class="option-check"><input type="checkbox" id="set-check-updates" checked><span>Check for updates automatically</span></label>
+          <div class="settings-row mt-14">
+            <label class="option-label" for="set-language">Language:</label>
+            <select id="set-language" class="input width-150">
+              <option value="en" selected>English</option>
+              <option value="es">Español</option>
+              <option value="fr">Français</option>
+              <option value="de">Deutsch</option>
+            </select>
+          </div>
+          <h3 class="settings-heading">Behavior</h3>
+          <label class="option-check"><input type="checkbox" id="set-auto-shutdown"><span>Shut down PIDM after all downloads finish</span></label>
+          <label class="option-check"><input type="checkbox" id="set-clipboard"><span>Watch the clipboard and offer to download copied links</span></label>
+        </section>
+        <section class="settings-page" data-page="downloads" hidden>
+          <h3 class="settings-heading">New downloads</h3>
+          <div class="settings-grid">
+            <div class="option-stack"><label class="option-label" for="set-default-queue">Default queue</label><select id="set-default-queue" class="input"></select></div>
+            <div class="option-stack"><label class="option-label" for="set-default-segments">Default connections</label><select id="set-default-segments" class="input width-150"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
+          </div>
+          <div class="option-stack"><label class="option-label" for="set-download-dir">Default download folder</label><div class="option-row"><input id="set-download-dir" class="input" readonly placeholder="Default downloads folder"><button id="browse-download-dir" class="button secondary option-button" type="button">Browse</button></div></div>
+          <h3 class="settings-heading">When a file already exists</h3>
+          <label class="option-check"><input type="radio" name="set-overwrite" id="set-overwrite-rename" checked><span>Keep both — add “ (2)” to the new file</span></label>
+          <label class="option-check"><input type="radio" name="set-overwrite" id="set-overwrite-replace"><span>Replace the existing file</span></label>
+        </section>
+        <section class="settings-page" data-page="connection" hidden>
+          <h3 class="settings-heading">Speed</h3>
+          <div class="option-stack"><label class="option-label" for="set-global-limit">Speed limit (KB/s, 0 = unlimited)</label><input id="set-global-limit" class="input width-150" type="number" min="0" step="1" inputmode="numeric"></div>
+          <h3 class="settings-heading">Queues</h3>
+          <div class="option-stack"><label class="option-label" for="set-main-max">Main queue concurrent downloads</label><select id="set-main-max" class="input width-150"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
+        </section>
+        <section class="settings-page" data-page="proxy" hidden>
+          <h3 class="settings-heading">Proxy Configuration</h3>
+          <label class="option-check"><input type="checkbox" id="set-proxy-enabled"><span>Use proxy server</span></label>
+          <div class="settings-grid mt-10">
+            <div class="option-stack"><label class="option-label" for="set-proxy-type">Proxy Type</label><select id="set-proxy-type" class="input"><option value="http">HTTP / HTTPS</option><option value="socks5">SOCKS5</option></select></div>
+            <div class="option-stack"><label class="option-label" for="set-proxy-port">Port</label><input id="set-proxy-port" class="input" type="number" placeholder="8080"></div>
+          </div>
+          <div class="option-stack mt-10"><label class="option-label" for="set-proxy-host">Server Address</label><input id="set-proxy-host" class="input" placeholder="proxy.example.com"></div>
+          <label class="option-check mt-10"><input type="checkbox" id="set-proxy-auth"><span>Proxy requires authentication</span></label>
+          <div class="settings-grid mt-10" id="proxy-auth-fields" hidden>
+            <div class="option-stack"><label class="option-label" for="set-proxy-user">Username</label><input id="set-proxy-user" class="input" placeholder="Username"></div>
+            <div class="option-stack"><label class="option-label" for="set-proxy-pass">Password</label><input id="set-proxy-pass" class="input" type="password" placeholder="Password"></div>
+          </div>
+        </section>
+        <section class="settings-page" data-page="appearance" hidden>
+          <h3 class="settings-heading">Theme</h3>
+          <div class="theme-switch settings-theme" role="group" aria-label="Theme"><button data-theme-choice="light" title="Light theme"><svg class="icon"><use href="/icons.svg#sun"/></svg><span>Light</span></button><button data-theme-choice="dark" title="Dark theme"><svg class="icon"><use href="/icons.svg#moon"/></svg><span>Dark</span></button><button data-theme-choice="system" title="Match system theme"><svg class="icon"><use href="/icons.svg#monitor"/></svg><span>System</span></button></div>
+          <h3 class="settings-heading">Density</h3>
+          <label class="option-check"><input type="checkbox" id="set-compact"><span>Compact mode (smaller rows, icon-only toolbar)</span></label>
+          <div class="settings-grid">
+            <div class="option-stack"><label class="option-label" for="set-row-height">Row height</label><select id="set-row-height" class="input width-150"><option value="48">Compact (48px)</option><option value="56" selected>Comfortable (56px)</option><option value="64">Spacious (64px)</option></select></div>
+            <div class="option-stack"><label class="option-label" for="set-font-size">Font size</label><select id="set-font-size" class="input width-150"><option value="13">Small (13px)</option><option value="14" selected>Default (14px)</option><option value="16">Large (16px)</option></select></div>
+          </div>
+        </section>
+        <section class="settings-page" data-page="notifications" hidden>
+          <label class="option-check"><input type="checkbox" id="set-notifications"><span>Desktop notifications when downloads finish or fail</span></label>
+          <h3 class="settings-heading">In-app notifications</h3>
+          <div class="settings-grid">
+            <div class="option-stack"><label class="option-label" for="set-toast-duration">Popup duration</label><select id="set-toast-duration" class="input width-150"><option value="4">4 seconds</option><option value="6" selected>6 seconds</option><option value="10">10 seconds</option><option value="0">Sticky (manual close)</option></select></div>
+            <div class="option-stack"><label class="option-label" for="set-toast-position">Popup position</label><select id="set-toast-position" class="input width-150"><option value="top" selected>Top</option><option value="bottom">Bottom</option></select></div>
+          </div>
+          <label class="option-check"><input type="checkbox" id="set-silent"><span>Silent mode — no completion popups</span></label>
+        </section>
+        <section class="settings-page" data-page="schedule" hidden>
+          <div class="settings-grid">
+            <div class="option-stack"><label class="option-label" for="set-window-start">Pause window start (HH:MM)</label><input id="set-window-start" class="input width-150" type="time" step="60"></div>
+            <div class="option-stack"><label class="option-label" for="set-window-stop">Pause window stop (HH:MM)</label><input id="set-window-stop" class="input width-150" type="time" step="60"></div>
+          </div>
+          <div class="settings-days" id="set-window-days"><label class="option-check"><input type="checkbox" data-day="1"><span>Mon</span></label><label class="option-check"><input type="checkbox" data-day="2"><span>Tue</span></label><label class="option-check"><input type="checkbox" data-day="3"><span>Wed</span></label><label class="option-check"><input type="checkbox" data-day="4"><span>Thu</span></label><label class="option-check"><input type="checkbox" data-day="5"><span>Fri</span></label><label class="option-check"><input type="checkbox" data-day="6"><span>Sat</span></label><label class="option-check"><input type="checkbox" data-day="0"><span>Sun</span></label></div>
+          <label class="option-check"><input type="checkbox" id="set-window-enabled"><span>Enable pause window</span></label>
+          <p class="meta-note">Scheduled start/stop tasks are managed in the Scheduler (Tools → Scheduler).</p>
+        </section>
+        <section class="settings-page" data-page="advanced" hidden>
+          <label class="option-check"><input type="checkbox" id="set-python"><span>Use the high-speed Python downloader when available</span></label>
+          <h3 class="settings-heading">Data</h3>
+          <div class="option-row"><button class="button secondary" id="open-diagnostics-again" type="button">Run diagnostics</button><button class="button danger" id="reset-settings" type="button">Reset</button></div>
+          <p class="meta-note">Downloads, history and analytics are stored locally in the app data folder.</p>
+        </section>
+      </div>
+    </div>
+    <div class="settings-footer"><span class="dialog-status" id="settings-status" role="status"></span><span class="status-spacer"></span><button class="button secondary" id="reset-settings-footer" type="button">Reset</button><button class="button primary" id="apply-settings" type="button">Apply</button><button class="button secondary" id="close-settings-2" type="button">Close</button></div>
+  </dialog>
+
+  <dialog id="scheduler-dialog" class="dialog scheduler-window">
+    <div class="dialog-heading"><div><span class="dialog-kicker">SCHEDULER</span><h2>Schedule downloads</h2></div><button class="icon-button" id="close-scheduler" type="button" title="Close" aria-label="Close scheduler"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="sched-layout">
+      <div class="sched-cal">
+        <div class="cal-head"><button class="icon-button" id="sched-prev" type="button" title="Previous month" aria-label="Previous month"><svg class="icon"><use href="/icons.svg#chevron-left"/></svg></button><strong id="sched-month">October 2026</strong><button class="icon-button" id="sched-next" type="button" title="Next month" aria-label="Next month"><svg class="icon"><use href="/icons.svg#chevron-right"/></svg></button></div>
+        <div class="cal-grid" id="sched-cal"><div class="cal-dow">Su</div><div class="cal-dow">Mo</div><div class="cal-dow">Tu</div><div class="cal-dow">We</div><div class="cal-dow">Th</div><div class="cal-dow">Fr</div><div class="cal-dow">Sa</div></div>
+      </div>
+      <div class="sched-detail">
+        <div class="sched-form">
+          <div class="field"><label for="task-date">Date</label><input id="task-date" class="input" type="date"></div>
+          <div class="field"><label for="task-time">Time</label><input id="task-time" class="input" type="time" step="60"></div>
+          <div class="field"><label for="task-action">Action</label><select id="task-action" class="input"><option value="start">Start queue</option><option value="stop">Stop queue</option><option value="pause">Pause downloads</option><option value="resume">Resume downloads</option></select></div>
+          <div class="field"><label for="task-repeat">Repeat</label><select id="task-repeat" class="input"><option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option></select></div>
+          <label class="option-check"><input type="checkbox" id="task-enabled" checked><span>Enabled</span></label>
+          <div class="option-row"><button class="button primary" id="task-save" type="button">Save task</button><button class="button secondary" id="task-clear" type="button">Clear form</button></div>
+        </div>
+        <div class="task-list" id="sched-tasks"></div>
+        <p class="dialog-status" id="scheduler-status" role="status"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="queue-manager-dialog" class="dialog queue-manager">
+    <div class="dialog-heading"><div class="progress-heading-wrap"><div class="file-icon"><svg class="icon"><use href="/icons.svg#layers"/></svg></div><div><span class="dialog-kicker">MULTIPLE QUEUES</span><h2>Queue Manager</h2></div></div><button class="icon-button" id="close-queue-manager" type="button" title="Close" aria-label="Close queue manager"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="qm-layout">
+      <div class="qm-list" id="qm-list"></div>
+      <div class="qm-detail">
+        <h3 class="settings-heading mt-0">Queue Settings</h3>
+        <div class="settings-grid">
+          <div class="option-stack"><label class="option-label" for="qm-max">Max Downloads:</label><select id="qm-max" class="input width-150"><option value="1">1</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
+          <div class="option-stack"><label class="option-label" for="qm-connections">Max Connections:</label><select id="qm-connections" class="input width-150"><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8" selected>8</option><option value="16">16</option></select></div>
+          <div class="option-stack"><label class="option-label" for="qm-priority">Priority:</label><select id="qm-priority" class="input width-150"><option value="1">High</option><option value="0" selected>Normal</option><option value="-1">Low</option></select></div>
+          <div class="option-stack justify-end"><label class="option-check"><input type="checkbox" id="qm-sequential" checked><span>Sequential Download</span></label></div>
+        </div>
+        <p class="meta-note" id="qm-info">Select a queue to manage it.</p>
+        <div class="qm-create">
+          <div class="field"><label for="qm-new-name">Create custom queue</label><div class="option-row"><input id="qm-new-name" class="input width-150" placeholder="e.g. Work"><button class="button secondary option-button" id="qm-create" type="button">Create</button></div></div>
+        </div>
+        <div class="qm-actions mt-14"><button class="button primary" id="qm-start" type="button"><svg class="icon"><use href="/icons.svg#play"/></svg><span>Start</span></button><button class="button secondary" id="qm-pause" type="button"><svg class="icon"><use href="/icons.svg#pause"/></svg><span>Pause</span></button><button class="button danger" id="qm-delete" type="button" hidden><svg class="icon"><use href="/icons.svg#trash"/></svg><span>Delete</span></button></div>
+        <p class="dialog-status" id="qm-status" role="status"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="grabber-dialog" class="dialog grabber-window">
+    <div class="dialog-heading"><div class="progress-heading-wrap"><div class="file-icon"><svg class="icon"><use href="/icons.svg#globe"/></svg></div><div><span class="dialog-kicker">DOWNLOAD WEBSITE RESOURCES</span><h2>Site Grabber</h2></div></div><button class="icon-button" id="close-grabber" type="button" title="Close" aria-label="Close site grabber"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="grab-split">
+        <div class="grab-left">
+          <div class="field"><label for="grab-url">Website URL:</label><input id="grab-url" class="input" type="url" placeholder="https://example.com" spellcheck="false"></div>
+          <div class="grab-types" id="grab-types">
+            <label class="grab-type"><input type="checkbox" value="image" checked><span>Images</span></label>
+            <label class="grab-type"><input type="checkbox" value="document" checked><span>Documents</span></label>
+            <label class="grab-type"><input type="checkbox" value="video" checked><span>Videos</span></label>
+            <label class="grab-type"><input type="checkbox" value="other"><span>Others</span></label>
+            <label class="grab-type" hidden><input type="checkbox" value="audio"><span>Audio</span></label>
+            <label class="grab-type" hidden><input type="checkbox" value="archive"><span>Archives</span></label>
+          </div>
+          <div class="field"><label for="grab-depth">Max Depth:</label><select id="grab-depth" class="input width-150"><option value="0">This page only</option><option value="1">1 level deep</option><option value="2" selected>2</option></select></div>
+          <div class="option-row grab-run mt-12"><button class="button primary" id="grab-start" type="button"><svg class="icon"><use href="/icons.svg#globe"/></svg><span>Start Crawling</span></button></div>
+        </div>
+        <div class="grab-right">
+          <div class="grab-preview-head">Preview Gallery</div>
+          <div class="grab-results" id="grab-results"></div>
+          <div class="option-row grab-run mt-8"><button class="button primary" id="grab-download" type="button" hidden><svg class="icon"><use href="/icons.svg#plus"/></svg><span id="grab-download-label">Download selected</span></button><button class="button secondary" id="grab-select-all" type="button" hidden>Select all</button></div>
+        </div>
+      </div>
+      <p class="dialog-status" id="grabber-status" role="status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="speed-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">SPEED LIMITER</span><h2>Speed limit</h2></div><button class="icon-button" id="close-speed" type="button" title="Close" aria-label="Close speed limiter"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <div class="field"><label for="speed-input">Limit in KB/s (0 = unlimited)</label><input id="speed-input" class="input width-150" type="number" min="0" step="1" inputmode="numeric" placeholder="0"></div>
+      <p class="meta-note" id="speed-status-note">Current limit: Unlimited</p>
+    </div>
+    <div class="dialog-actions"><button class="button secondary" id="cancel-speed" type="button">Cancel</button><button class="button primary" id="speed-apply" type="button">Apply</button></div>
+  </dialog>
+
+  <dialog id="about-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">ABOUT</span><h2>PIDM Download Manager</h2></div><button class="icon-button" id="close-about" type="button" title="Close" aria-label="Close about dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body"><dl class="properties-list" id="about-list"></dl><p class="meta-note">Downloads stay on your device. PIDM does not use cloud accounts.</p></div>
+  </dialog>
+
+  <dialog id="docs-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">DOCUMENTATION</span><h2>Using PIDM</h2></div><button class="icon-button" id="close-docs" type="button" title="Close" aria-label="Close documentation"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <h3 class="settings-heading">Adding downloads</h3>
+      <p class="docs-p">Press <kbd>Ctrl</kbd>+<kbd>N</kbd> or the Add URL button. Paste any direct file link or a video page link — video pages offer quality choices with automatic audio merging.</p>
+      <h3 class="settings-heading">Keyboard shortcuts</h3>
+      <ul class="docs-list">
+        <li><kbd>Ctrl</kbd>+<kbd>N</kbd> — Add URL</li>
+        <li><kbd>Ctrl</kbd>+<kbd>B</kbd> — Batch download</li>
+        <li><kbd>Ctrl</kbd>+<kbd>A</kbd> — Select all rows</li>
+        <li><kbd>Delete</kbd> — Remove selected from the list (finished files are kept)</li>
+        <li><kbd>Enter</kbd> — Properties of the selected download</li>
+        <li><kbd>Space</kbd> — Pause / resume the selected download</li>
+        <li><kbd>Esc</kbd> — Close dialogs and menus</li>
+      </ul>
+      <h3 class="settings-heading">Browser integration</h3>
+      <p class="docs-p">Load the PIDM extension from Tools → Browser Integration into Chrome or Edge (Developer mode → Load unpacked). The download button appears over videos and images on pages you visit.</p>
+    </div>
+  </dialog>
+
+  <dialog id="integration-dialog" class="dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">PIDM CONNECT</span><h2>Bring downloads into your browser</h2></div><button class="icon-button" id="close-integration" type="button" title="Close" aria-label="Close browser integration"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body">
+      <p class="dialog-intro">Add the PIDM extension to Chrome or Edge. Then send files and choose video qualities without leaving your browser.</p>
+      <ol class="setup-steps">
+        <li><span>1</span><div><strong>Load the browser extension</strong><p>Open the extension folder. In your browser's Extensions page, enable Developer mode and choose Load unpacked.</p><button class="button secondary" id="open-extension" type="button"><svg class="icon"><use href="/icons.svg#folder"/></svg>Open extension folder</button></div></li>
+        <li><span>2</span><div><strong>Open PIDM</strong><p>Keep this desktop app open. The extension connects automatically; no setup code is needed.</p></div></li>
+        <li><span>3</span><div><strong>You're ready to download</strong><p>Refresh your video page, then use the PIDM toolbar icon or the download button over the player.</p></div></li>
+      </ol>
+      <p id="integration-status" role="status" class="dialog-status"></p>
+    </div>
+  </dialog>
+
+  <div id="quick-download-panel" class="quick-download-card" hidden>
+    <div class="qd-head">
+      <svg class="qd-browser-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#4285F4"/><circle cx="12" cy="12" r="4" fill="#ffffff"/><path d="M12 2a10 10 0 0 0-8.66 5l3.46 6A4 4 0 0 1 12 8h8.66A10 10 0 0 0 12 2Z" fill="#EA4335"/><path d="M22 12A10 10 0 0 1 15 21.66l3.46-6A4 4 0 0 0 16 12V3.34A10 10 0 0 1 22 12Z" fill="#FBBC05"/><path d="M12 22a10 10 0 0 1-8.66-15l3.46 6A4 4 0 0 0 12 16v6Z" fill="#34A853"/></svg>
+      <span class="qd-title">Download this file?</span>
+      <button type="button" class="icon-button qd-close" id="qd-close" aria-label="Close"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <div class="qd-body">
+      <div class="file-icon document"><svg class="icon"><use href="/icons.svg#file"/></svg></div>
+      <div class="qd-info">
+        <strong id="qd-filename">Sample.pdf</strong>
+        <span id="qd-filesize">(2.4 MB)</span>
+      </div>
+    </div>
+    <div class="qd-actions">
+      <button type="button" class="button primary" id="qd-download">Download</button>
+      <button type="button" class="button secondary" id="qd-later">Later</button>
+    </div>
+  </div>
+
+  <aside id="clipboard-popup" class="clipboard-popup" hidden>
+    <div class="clipboard-popup-head"><svg class="icon"><use href="/icons.svg#link"/></svg><strong>New link copied</strong><button class="icon-button" id="clipboard-close" type="button" title="Ignore link" aria-label="Ignore copied link"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <p id="clipboard-url"></p>
+    <div class="clipboard-actions"><button class="button primary" id="clipboard-download" type="button"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Download</span></button><button class="button secondary" id="clipboard-ignore" type="button">Ignore</button><button class="button ghost" id="clipboard-disable" type="button">Disable watching</button></div>
+  </aside>
+
+  <div id="context-menu" class="context-menu" hidden></div>
+  <dialog id="prompt-dialog" class="dialog prompt-dialog">
+    <div class="dialog-heading"><div><span class="dialog-kicker">PIDM</span><h2 id="prompt-title">Enter a name</h2></div><button class="icon-button" id="close-prompt" type="button" title="Close" aria-label="Close"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
+    <div class="dialog-body"><input id="prompt-input" class="input" autocomplete="off" spellcheck="false"><p class="dialog-status" id="prompt-status" role="status"></p></div>
+    <div class="dialog-actions"><button class="button secondary" id="cancel-prompt" type="button">Cancel</button><button class="button primary" id="ok-prompt" type="button">OK</button></div>
+  </dialog>
+  <input type="file" id="import-file" accept=".json,.txt" hidden>
+</body>
+</html>

@@ -35,7 +35,7 @@ test('real quality API downloads exact DASH resolutions and merges audible audio
     }
     await execute(join(binary, 'ffmpeg.exe'), ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100', '-t', '0.5', '-c:a', 'aac', '-b:a', '64k', join(root, 'audio.m4a')], { windowsHide: true });
     await new Promise(resolve => source.listen(0, '127.0.0.1', resolve));
-    app = await startServer({ root: join(root, 'downloads'), listenPort: 0 });
+    app = await startServer({ root: join(root, 'downloads'), listenPort: 0, allowPrivateUrls: true });
     const headers = { 'Content-Type': 'application/json', 'X-Download-Token': app.token };
     const url = `http://127.0.0.1:${source.address().port}/clip.mpd`;
     const denied = await fetch(`${app.url}api/media/formats`, { method: 'POST', body: JSON.stringify({ url }) });

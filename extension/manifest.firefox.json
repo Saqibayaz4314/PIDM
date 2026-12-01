@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "PIDM Browser Connect",
+  "version": "0.3.0",
+  "description": "Send files and select video qualities with PIDM Download Manager.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "pidm@personaldownloader.com",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "storage",
+    "activeTab",
+    "scripting",
+    "downloads",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:17341/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "PIDM Download Manager",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/pidm-16.png",
+      "32": "icons/pidm-32.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/pidm-16.png",
+    "32": "icons/pidm-32.png",
+    "48": "icons/pidm-48.png",
+    "128": "icons/pidm-128.png"
+  }
+}
