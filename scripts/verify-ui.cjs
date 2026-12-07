@@ -145,8 +145,9 @@ app.whenReady().then(async () => {
   const diagnosticsText = await evaluate('document.querySelector("#diagnostics-list").textContent');
   assert.ok(diagnosticsText.includes('PIDM version'));
   assert.ok(diagnosticsText.includes('FFmpeg'));
+  assert.ok(diagnosticsText.includes('Torrent engine'));
   assert.ok(diagnosticsText.includes('Total transferred'));
-  assert.equal(await evaluate('document.querySelectorAll("#diagnostics-list .status-chip").length'), 3);
+  assert.equal(await evaluate('document.querySelectorAll("#diagnostics-list .status-chip").length'), 4);
   await evaluate('document.querySelector("#close-diagnostics").click()');
   // analytics dashboard
   await evaluate('document.querySelector("#open-analytics").click()');

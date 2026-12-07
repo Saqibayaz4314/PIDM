@@ -34,6 +34,7 @@ jobs:
       - run: npm ci
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-aria2.ps1
       - run: npm test
       - run: npm run test:ui
 
@@ -49,6 +50,7 @@ jobs:
       - run: npm ci
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1
+      - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-aria2.ps1
       - run: npm run assets
       - run: npm run pack:dir
       - run: node scripts/smoke-packaged.cjs release/win-unpacked/PIDM.exe

@@ -8,6 +8,8 @@ import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { DownloadManager } from './downloads.js';
 import { inspectMedia, ffmpegAvailable } from './media.js';
+import { probeFtp } from './ftp.js';
+import { isMagnetUrl, parseMagnetInfo, torrentAvailable } from './torrent.js';
 import { runtimeResources } from './resources.js';
 import { Updater } from './updater.js';
 
@@ -25,11 +27,11 @@ function sameToken(expected, provided) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-async function readBody(request) {
+async function readBody(request, maxBytes = 16384) {
   let body = '';
   for await (const chunk of request) {
     body += chunk;
-    if (body.length > 16384) throw new Error('Request too large');
+    if (body.length > maxBytes) throw new Error('Request too large');
   }
   return body ? JSON.parse(body) : {};
 }
@@ -102,10 +104,11 @@ function isPrivateAddress(address) {
 }
 
 async function isAllowedUrl(urlString, allowPrivateUrls = false) {
+  if (isMagnetUrl(urlString)) return true;
   try {
     const url = new URL(urlString);
-    if (!['http:', 'https:'].includes(url.protocol)) return false;
-    const host = url.hostname.toLowerCase();
+    if (!['http:', 'https:', 'ftp:', 'ftps:'].includes(url.protocol)) return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (allowPrivateUrls) return true;
     if (host.endsWith('.internal') || host.endsWith('.local')) return false;
     const addresses = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
@@ -180,7 +183,7 @@ async function crawlSite(startUrl, depth, wanted) {
 }
 
 export async function startServer({ root, dataDir, host = '127.0.0.1', listenPort = port, onChange, onOpenExtension, onOpenManager, onReveal, onOpenFile, onAutoShutdown, onLaunchAtLogin, allowPrivateUrls = false } = {}) {
-  const manager = new DownloadManager(root, onChange, { dataDir, onAutoShutdown });
+  const manager = new DownloadManager(root, onChange, { dataDir, onAutoShutdown, allowPrivateUrls });
   const inspections = new Map();
   let clipboardCandidate = null;
   await manager.init();
@@ -228,13 +231,13 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           return send(response, 200, { ok: true, url: `http://${host}:${server.address().port}/` });
         }
         if (request.method === 'POST' && pathname === '/api/media/formats') {
-          const { url, mediaUrl, userAgent } = await readBody(request);
-          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
+          const { url, mediaUrl, userAgent, referer } = await readBody(request);
+          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (referer && !(await isAllowedUrl(referer, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
           const controller = new AbortController();
           const cancel = () => controller.abort();
           const timeout = setTimeout(cancel, 45000);
           response.once('close', cancel);
-          const inspecting = inspectMedia(url, { mediaUrl, userAgent, signal: controller.signal });
+          const inspecting = inspectMedia(url, { mediaUrl, userAgent, referer, signal: controller.signal });
           inspections.set(controller, inspecting);
           try {
             const formats = await inspecting;
@@ -250,9 +253,17 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
         if (request.method === 'POST' && pathname === '/api/probe') {
           const { url } = await readBody(request);
           if (!(await isAllowedUrl(url, allowPrivateUrls))) return send(response, 400, { error: 'URL is not publicly reachable' });
+          if (isMagnetUrl(url)) {
+            const info = parseMagnetInfo(url);
+            return send(response, 200, { total: null, name: info.name, contentType: 'application/x-bittorrent', finalUrl: url, protocol: 'magnet:', infoHash: info.infoHash, trackers: info.trackers.length });
+          }
           const controller = new AbortController();
           const timeout = setTimeout(() => controller.abort(), 15000);
           try {
+            if (/^ftps?:/i.test(url)) {
+              const info = await probeFtp(url, { signal: controller.signal, allowPrivateUrls });
+              return send(response, 200, { total: info.total, name: info.filename, contentType: null, finalUrl: info.finalUrl, protocol: info.protocol });
+            }
             const info = await fetch(url, { redirect: 'follow', signal: controller.signal, headers: { Range: 'bytes=0-0', 'Accept-Encoding': 'identity' } });
             const contentType = (info.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null;
             if (contentType === 'text/html') return send(response, 200, { webpage: true });
@@ -311,12 +322,31 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           }
           return send(response, 201, { ids });
         }
+        if (request.method === 'POST' && pathname === '/api/jobs/torrent') {
+          const { torrentBase64, name, segments, queue, priority, startAt, paused, category, selectFile } = await readBody(request, 15 * 1024 * 1024);
+          if (typeof torrentBase64 !== 'string' || !torrentBase64.trim()) throw invalid('Torrent file data is required');
+          let id;
+          try {
+            id = await manager.add(null, name, segments, 'torrent', { torrentBase64: torrentBase64.trim(), queue, priority, startAt, paused, category, selectFile });
+          } catch (err) {
+            if (err.statusCode) throw err;
+            throw invalid(err.message);
+          }
+          return send(response, 201, { id });
+        }
+        const torrentFilesRoute = /^\/api\/jobs\/([a-f0-9-]+)\/files$/.exec(pathname);
+        if (request.method === 'POST' && torrentFilesRoute) {
+          const { selectFile } = await readBody(request);
+          try { await manager.setTorrentFiles(torrentFilesRoute[1], selectFile); }
+          catch (error) { throw invalid(error.message); }
+          return send(response, 200, { ok: true });
+        }
         if (request.method === 'POST' && pathname === '/api/jobs') {
-          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, checksum, queue, priority, startAt, paused, category } = await readBody(request);
+          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, checksum, queue, priority, startAt, paused, category, selectFile } = await readBody(request);
           if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
           let id;
           try {
-            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, checksum, queue, priority, startAt, paused, category }, Boolean(usePython));
+            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, checksum, queue, priority, startAt, paused, category, selectFile }, Boolean(usePython));
           } catch (err) {
             if (err.statusCode) throw err;
             throw invalid(err.message);
@@ -374,6 +404,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
             diskFree: await manager.freeSpace(),
             extractor: existsSync(runtimeResources().extractor),
             ffmpeg: ffmpegAvailable(),
+            aria2: torrentAvailable(),
             python: await pythonAvailable(),
             speedLimit: manager.speedLimit,
             autoShutdown: manager.autoShutdown,
@@ -545,7 +576,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
   return {
     server, manager, token, close, url: `http://${host}:${server.address().port}/`,
     setClipboardCandidate(url) {
-      clipboardCandidate = typeof url === 'string' && /^https?:\/\//i.test(url) ? { url, at: Date.now() } : null;
+      clipboardCandidate = typeof url === 'string' && (/^(?:https?|ftps?):\/\//i.test(url) || isMagnetUrl(url)) ? { url, at: Date.now() } : null;
     },
     get clipboardCandidate() { return clipboardCandidate; }
   };

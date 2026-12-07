@@ -32,7 +32,7 @@ const DEFAULT_SETTINGS = {
   showConfirm: true,
   autoDownload: false,
   supportedTypes: '*',
-  excludedTypes: 'crx, xpi, torrent',
+  excludedTypes: 'crx, xpi',
   excludedSites: ''
 };
 

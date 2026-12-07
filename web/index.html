@@ -203,16 +203,19 @@
     <div class="dialog-heading"><div><span class="dialog-kicker">NEW DOWNLOAD</span><h2>Add download</h2></div><button class="icon-button" id="close-add" type="button" title="Close" aria-label="Close add dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
     <div class="dialog-body">
       <form id="add-form" novalidate>
-        <div class="field"><label for="url">Link</label>
+        <div class="field"><label for="url">Link or Magnet / .torrent</label>
           <div class="paste-row">
-            <div class="url-input"><svg class="icon"><use href="/icons.svg#link"/></svg><input id="url" type="url" placeholder="https://example.com/file.zip" required autocomplete="off" spellcheck="false"></div>
+            <div class="url-input"><svg class="icon"><use href="/icons.svg#link"/></svg><input id="url" type="text" inputmode="url" placeholder="https://..., ftp://..., or magnet:?xt=..." autocomplete="off" spellcheck="false"></div>
             <button class="button secondary" id="paste-url" type="button"><svg class="icon"><use href="/icons.svg#copy"/></svg>Paste</button>
+            <button class="button secondary" id="browse-torrent" type="button" title="Select a local .torrent file"><svg class="icon"><use href="/icons.svg#file"/></svg><span>.torrent</span></button>
             <button class="button secondary" id="inspect-video" type="button"><svg class="icon"><use href="/icons.svg#film"/></svg><span>Video qualities</span></button>
           </div>
+          <input type="file" id="torrent-file-input" accept=".torrent,application/x-bittorrent" hidden>
+          <div class="torrent-chip" id="torrent-file-chip" hidden><svg class="icon"><use href="/icons.svg#package"/></svg><span id="torrent-file-name"></span><button class="icon-button" id="clear-torrent-file" type="button" title="Remove .torrent file" aria-label="Remove .torrent file"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
           <p class="meta-note" id="url-meta" hidden></p>
         </div>
         <div class="add-grid">
-          <div class="field"><label for="mode">Type</label><select id="mode" class="input"><option value="auto">Automatic</option><option value="direct">Direct file</option><option value="video">Video page</option></select></div>
+          <div class="field"><label for="mode">Type</label><select id="mode" class="input"><option value="auto">Automatic</option><option value="direct">Direct file (HTTP/FTP)</option><option value="video">Video page</option><option value="torrent">Torrent / Magnet</option></select></div>
           <div class="field"><label for="add-category-select">Category</label><select id="add-category-select" class="input"><option value="">Automatic</option></select></div>
           <div class="field"><label for="segments">Connections</label><select id="segments" class="input" title="Maximum connections: files up to 8; supported video streams up to 4."><option>1</option><option>2</option><option>3</option><option selected>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select></div>
           <div class="field"><label for="queue">Queue</label><select id="queue" class="input" title="Queues control how many downloads run together and can be paused as a group."><option value="main">Main</option><option value="video">Video</option><option value="music">Music</option><option value="night">Night</option></select></div>
@@ -241,7 +244,7 @@
   <dialog id="batch-dialog" class="dialog add-dialog">
     <div class="dialog-heading"><div><span class="dialog-kicker">BATCH DOWNLOAD</span><h2>Add multiple links</h2></div><button class="icon-button" id="close-batch" type="button" title="Close" aria-label="Close batch dialog"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
     <div class="dialog-body">
-      <textarea id="batch-urls" rows="8" spellcheck="false" placeholder="One link per line — images, videos, music, documents, archives, installers…"></textarea>
+      <textarea id="batch-urls" rows="8" spellcheck="false" placeholder="One link per line — HTTP, HTTPS, FTP, FTPS, or magnet:? links…"></textarea>
       <div class="batch-row"><span id="batch-count" class="batch-count">0 links</span><span class="meta-note">Up to 200 links. Duplicates are skipped.</span></div>
     </div>
     <div class="dialog-actions"><button class="button secondary" id="cancel-batch" type="button">Cancel</button><button class="button primary" id="batch-add" type="button"><svg class="icon"><use href="/icons.svg#plus"/></svg><span>Add all</span></button></div>
@@ -271,7 +274,7 @@
       <p class="dialog-status" id="progress-status" role="status"></p>
     </div>
     <div class="dialog-actions progress-actions">
-      <button class="button secondary" id="progress-details-toggle" type="button"><svg class="icon"><use href="/icons.svg#chevron-right"/></svg><span>&gt; Details</span></button>
+      <button class="button secondary" id="progress-details-toggle" type="button"><svg class="icon"><use href="/icons.svg#chevron-right"/></svg><span>Details</span></button>
       <div class="progress-actions-right">
         <button class="button secondary" id="progress-open-folder" type="button" hidden><svg class="icon"><use href="/icons.svg#folder"/></svg><span>Open folder</span></button>
         <button class="button primary" id="progress-pause" type="button"><svg class="icon"><use href="/icons.svg#pause"/></svg><span>Pause</span></button>
@@ -401,6 +404,11 @@
           <div class="option-stack"><label class="option-label" for="set-global-limit">Speed limit (KB/s, 0 = unlimited)</label><input id="set-global-limit" class="input width-150" type="number" min="0" step="1" inputmode="numeric"></div>
           <h3 class="settings-heading">Queues</h3>
           <div class="option-stack"><label class="option-label" for="set-main-max">Main queue concurrent downloads</label><select id="set-main-max" class="input width-150"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
+          <h3 class="settings-heading">Torrents</h3>
+          <div class="settings-grid">
+            <div class="option-stack"><label class="option-label" for="set-torrent-ratio">Seed ratio (0 = stop when done)</label><input id="set-torrent-ratio" class="input width-150" type="number" min="0" max="10" step="0.1" placeholder="0"></div>
+            <div class="option-stack"><label class="option-label" for="set-torrent-upload-limit">Upload limit (KB/s, 0 = unlimited)</label><input id="set-torrent-upload-limit" class="input width-150" type="number" min="0" step="1" placeholder="0"></div>
+          </div>
         </section>
         <section class="settings-page" data-page="proxy" hidden>
           <h3 class="settings-heading">Proxy Configuration</h3>
@@ -544,7 +552,7 @@
     <div class="dialog-heading"><div><span class="dialog-kicker">DOCUMENTATION</span><h2>Using PIDM</h2></div><button class="icon-button" id="close-docs" type="button" title="Close" aria-label="Close documentation"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
     <div class="dialog-body">
       <h3 class="settings-heading">Adding downloads</h3>
-      <p class="docs-p">Press <kbd>Ctrl</kbd>+<kbd>N</kbd> or the Add URL button. Paste any direct file link or a video page link — video pages offer quality choices with automatic audio merging.</p>
+      <p class="docs-p">Press <kbd>Ctrl</kbd>+<kbd>N</kbd> or the Add URL button. Paste any HTTP, HTTPS, FTP, FTPS, or Magnet link, or browse/drop a <code>.torrent</code> file. Video pages offer quality choices with automatic audio merging.</p>
       <h3 class="settings-heading">Keyboard shortcuts</h3>
       <ul class="docs-list">
         <li><kbd>Ctrl</kbd>+<kbd>N</kbd> — Add URL</li>

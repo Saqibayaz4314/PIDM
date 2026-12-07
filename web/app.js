@@ -29,6 +29,7 @@ let sortDesc = false;
 let anchorIndex = -1;
 let lastVisible = [];
 let inspectedUrl = null;
+let inspectedMediaUrl = null;
 let inspection;
 let probeController = null;
 let refreshing = false;
@@ -46,6 +47,8 @@ let schedSelected = new Date();
 let editingTaskId = null;
 let qmSelected = null;
 let grabResults = [];
+let pendingTorrentFile = null;
+const SUPPORTED_URL_RE = /^(?:https?:\/\/|ftps?:\/\/|magnet:\?)/i;
 
 const catTitles = { all: 'All', documents: 'Documents', music: 'Music', videos: 'Videos', programs: 'Programs', archives: 'Archives', images: 'Images', other: 'Other' };
 const catIcons = { all: 'grid', documents: 'file', music: 'music', videos: 'film', programs: 'package', archives: 'archive', images: 'image', other: 'more' };
@@ -424,7 +427,8 @@ function updateView(view, job, index) {
   
   let fileKind = 'file';
   let iconName = 'file';
-  if (video || catExt.videos.includes(ext)) { fileKind = 'video'; iconName = 'film'; }
+  if (job.mode === 'torrent') { fileKind = 'torrent'; iconName = 'package'; }
+  else if (video || catExt.videos.includes(ext)) { fileKind = 'video'; iconName = 'film'; }
   else if (catExt.programs.includes(ext) || ext === 'iso') { fileKind = 'program'; iconName = 'package'; }
   else if (catExt.archives.includes(ext)) { fileKind = 'archive'; iconName = 'archive'; }
   else if (catExt.images.includes(ext)) { fileKind = 'image'; iconName = 'image'; }
@@ -436,7 +440,15 @@ function updateView(view, job, index) {
     view.fileIcon.replaceChildren(icon(iconName));
     view.fileIcon.dataset.kind = fileKind;
   }
-  try { view.source.textContent = new URL(job.url).hostname; } catch { view.source.textContent = 'Download'; }
+  if (job.mode === 'torrent') {
+    const seeds = job.torrent?.seeders;
+    view.source.textContent = typeof seeds === 'number' && job.status === 'downloading' ? `Torrent · ${seeds} seeds` : 'Torrent / Magnet';
+  } else {
+    try {
+      const parsed = new URL(job.url);
+      view.source.textContent = /^ftps?:$/i.test(parsed.protocol) ? `${parsed.hostname} (${parsed.protocol.slice(0, -1).toUpperCase()})` : parsed.hostname;
+    } catch { view.source.textContent = 'Download'; }
+  }
   view.source.title = job.url;
   const status = statuses[job.status] || [job.status, 'clock'];
   if (view.badge.dataset.state !== job.status) {
@@ -444,15 +456,15 @@ function updateView(view, job, index) {
     view.badge.dataset.state = job.status;
   }
   if (job.status === 'queued') {
-    view.meta.textContent = job.startAt && job.startAt > Date.now() ? 'Scheduled ' + formatDate(job.startAt) : 'Waiting';
+    view.meta.textContent = job.startAt && job.startAt > Date.now() ? 'Scheduled ' + formatDate(job.startAt) : 'Waiting in queue';
   } else if (job.status === 'downloading') {
-    view.meta.textContent = 'Queue: ' + (job.queue || 'main');
+    view.meta.textContent = job.mode === 'torrent' ? 'Torrent · ' + (job.queue || 'main') : 'Queue: ' + (job.queue || 'main');
   } else if (job.status === 'completed') {
     view.meta.textContent = 'Saved to disk';
   } else if (job.status === 'failed') {
-    view.meta.textContent = 'Failed';
+    view.meta.textContent = 'Click Resume to retry';
   } else {
-    view.meta.textContent = 'Paused';
+    view.meta.textContent = job.received ? formatBytes(job.received) + ' saved' : 'Waiting to resume';
   }
   let size = job.total ? formatBytes(job.total) : formatBytes(job.received);
   if (video && job.status === 'downloading' && !job.total) size = 'Stream · ' + formatBytes(job.received);
@@ -465,12 +477,14 @@ function updateView(view, job, index) {
     view.progress.value = 100;
     view.progress.hidden = false;
     view.progressText.textContent = '100%';
+    view.progressText.dataset.fill = 'high';
     view.progressText.hidden = false;
   } else if (job.status === 'queued') {
     view.progress.max = 100;
     view.progress.value = 0;
     view.progress.hidden = false;
     view.progressText.textContent = '0%';
+    delete view.progressText.dataset.fill;
     view.progressText.hidden = false;
   } else {
     view.progress.max = job.total || 1;
@@ -479,6 +493,8 @@ function updateView(view, job, index) {
     else view.progress.value = 0;
     view.progress.hidden = false;
     view.progressText.textContent = job.total ? Math.round(ratio * 100) + '%' : (video && job.status === 'downloading' ? 'Stream' : '—');
+    if (job.total && ratio >= 0.55) view.progressText.dataset.fill = 'high';
+    else delete view.progressText.dataset.fill;
     view.progressText.hidden = false;
   }
 
@@ -1195,18 +1211,57 @@ function populateSegmentSelect() {
   const value = String(settings.defaultSegments || 4);
   if ([...select.options].some(option => option.value === value)) select.value = value;
 }
-async function openAddDialog(prefillUrl = '') {
+function clearPendingTorrentFile() {
+  pendingTorrentFile = null;
+  const chip = $('#torrent-file-chip');
+  if (chip) chip.hidden = true;
+  const input = $('#torrent-file-input');
+  if (input) input.value = '';
+}
+async function setPendingTorrentFile(file) {
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) {
+    notify('Torrent file must be under 10 MB.', 'error');
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  }
+  pendingTorrentFile = {
+    name: file.name.replace(/\.torrent$/i, ''),
+    fileName: file.name,
+    size: file.size,
+    base64: btoa(binary)
+  };
+  $('#torrent-file-name').textContent = `${file.name} (${formatBytes(file.size)})`;
+  $('#torrent-file-chip').hidden = false;
+  $('#mode').value = 'torrent';
+  $('#url').value = '';
+  $('#url-meta').hidden = true;
+  notify('');
+}
+async function openAddDialog(prefillUrl = '', torrentFile = null) {
   await Promise.all([loadCategories(), loadSettings().catch(() => {})]);
   populateAddCategory();
   populateQueueSelects();
   populateSegmentSelect();
+  clearPendingTorrentFile();
   $('#url').value = prefillUrl;
   if (prefillUrl) $('#url').dispatchEvent(new Event('input'));
+  if (torrentFile) await setPendingTorrentFile(torrentFile);
   $('#url-meta').hidden = true;
   $('#add-destination').value = settings.downloadDir || 'Default Downloads folder';
   $('#add-dialog').showModal();
   setTimeout(() => $('#url').focus(), 0);
 }
+$('#browse-torrent')?.addEventListener('click', () => $('#torrent-file-input')?.click());
+$('#clear-torrent-file')?.addEventListener('click', () => clearPendingTorrentFile());
+$('#torrent-file-input')?.addEventListener('change', async () => {
+  const file = $('#torrent-file-input').files[0];
+  if (file) await setPendingTorrentFile(file);
+});
 $('#paste-url').addEventListener('click', async () => {
   try {
     const text = await navigator.clipboard.readText();
@@ -1223,25 +1278,32 @@ $('#cancel-add').addEventListener('click', () => $('#add-dialog').close());
 urlInput.addEventListener('input', () => {
   inspection?.abort();
   inspectedUrl = null;
+  inspectedMediaUrl = null;
   videoOptions.hidden = true;
   inspectState(false);
   probeController?.abort();
   probeController = new AbortController();
   const current = probeController;
   const url = urlInput.value.trim();
+  if (url && pendingTorrentFile) clearPendingTorrentFile();
   const meta = $('#url-meta');
-  if (!/^https?:\/\//i.test(url)) { meta.hidden = true; return; }
+  if (!SUPPORTED_URL_RE.test(url)) { meta.hidden = true; return; }
   setTimeout(async () => {
     if (current.signal.aborted || urlInput.value.trim() !== url) return;
     try {
       const result = await api('probe', { method: 'POST', body: JSON.stringify({ url }), signal: current.signal });
       if (current.signal.aborted) return;
-      if (result.webpage) {
+      if (result.protocol === 'magnet:') {
+        meta.hidden = false;
+        meta.textContent = `Magnet torrent: ${result.name || 'Torrent'}${result.trackers ? ' · ' + result.trackers + ' trackers' : ''}`;
+        $('#mode').value = 'torrent';
+      } else if (result.webpage) {
         meta.hidden = false;
         meta.textContent = 'Web page — use Video qualities to find the media stream.';
       } else if (result.total || result.name) {
         meta.hidden = false;
-        meta.textContent = (result.name || 'File') + (result.total ? ' · ' + formatBytes(result.total) : '') + ' — details reported by the server.';
+        const proto = result.protocol ? result.protocol.slice(0, -1).toUpperCase() + ' · ' : '';
+        meta.textContent = proto + (result.name || 'File') + (result.total ? ' · ' + formatBytes(result.total) : '') + ' — details reported by the server.';
       } else {
         meta.hidden = false;
         meta.textContent = 'The server did not report file details; they will be detected when the download starts.';
@@ -1276,6 +1338,7 @@ inspectButton.addEventListener('click', async () => {
     const best = result.qualities.find(quality => quality.value === 'best');
     qualityElement.value = best ? best.value : (result.qualities[0]?.value || 'best');
     inspectedUrl = url;
+    inspectedMediaUrl = result.resolvedMediaUrl || null;
     $('#video-title').textContent = result.title;
     $('#mode').value = 'video';
     $('#quality-note').textContent = result.qualities.length > 1 ? 'Pick a resolution. Audio is merged automatically when the source provides separate streams.' : 'One source stream is available; its resolution is not reported.';
@@ -1291,27 +1354,47 @@ $('#add-form').addEventListener('submit', async event => {
   if (checksum && !/^[a-f0-9]{64}$/.test(checksum)) return notify('The checksum must be a 64-character SHA-256 value.', 'error');
   const button = $('#add-download');
   button.disabled = true;
-  const url = urlInput.value;
+  const url = urlInput.value.trim();
+  if (!url && !pendingTorrentFile) return notify('Paste a download link / magnet URI or pick a .torrent file.', 'error');
+  if (url && !SUPPORTED_URL_RE.test(url)) return notify('Enter a valid http://, https://, ftp://, ftps://, or magnet:? link.', 'error');
   const selected = inspectedUrl === url ? qualityElement.value : 'best';
+  const resolvedMedia = inspectedUrl === url ? inspectedMediaUrl : null;
   try {
-    await api('jobs', {
-      method: 'POST',
-      body: JSON.stringify({
-        url,
-        mode: $('#mode').value,
-        segments: Number($('#segments').value),
-        quality: selected === 'best' ? 'best' : Number(selected),
-        usePython: $('#use-python').checked,
-        queue: $('#queue').value,
-        category: $('#add-category-select').value || null,
-        priority: Number($('#add-priority').value),
-        paused: !$('#start-immediately').checked,
-        checksum: checksum || undefined
-      })
-    });
+    if (pendingTorrentFile) {
+      await api('jobs/torrent', {
+        method: 'POST',
+        body: JSON.stringify({
+          torrentBase64: pendingTorrentFile.base64,
+          name: pendingTorrentFile.name,
+          segments: Number($('#segments').value),
+          queue: $('#queue').value,
+          category: $('#add-category-select').value || null,
+          priority: Number($('#add-priority').value),
+          paused: !$('#start-immediately').checked
+        })
+      });
+    } else {
+      await api('jobs', {
+        method: 'POST',
+        body: JSON.stringify({
+          url,
+          mediaUrl: resolvedMedia || undefined,
+          mode: $('#mode').value,
+          segments: Number($('#segments').value),
+          quality: selected === 'best' ? 'best' : Number(selected),
+          usePython: $('#use-python').checked,
+          queue: $('#queue').value,
+          category: $('#add-category-select').value || null,
+          priority: Number($('#add-priority').value),
+          paused: !$('#start-immediately').checked,
+          checksum: checksum || undefined
+        })
+      });
+    }
     const paused = !$('#start-immediately').checked;
     urlInput.value = '';
     checksumInput.value = '';
+    clearPendingTorrentFile();
     inspectedUrl = null;
     videoOptions.hidden = true;
     $('#url-meta').hidden = true;
@@ -1364,7 +1447,7 @@ function prefillAddForm() {
 
 /* ---------- batch dialog ---------- */
 function batchLinks() {
-  return [...new Set($('#batch-urls').value.split(/\r?\n/).map(line => line.trim()).filter(line => /^https?:\/\//i.test(line)))];
+  return [...new Set($('#batch-urls').value.split(/\r?\n/).map(line => line.trim()).filter(line => SUPPORTED_URL_RE.test(line)))];
 }
 $('#batch-urls').addEventListener('input', () => {
   const count = batchLinks().length;
@@ -1451,7 +1534,27 @@ function updateProgress(job) {
   }));
   const partsList = $('#progress-parts-list');
   if (partsList) {
-    if (Array.isArray(job.parts) && job.parts.length > 0) {
+    if (job.mode === 'torrent' && Array.isArray(job.torrent?.files) && job.torrent.files.length > 0) {
+      partsList.replaceChildren(...job.torrent.files.map(file => {
+        const row = document.createElement('label');
+        row.className = 'torrent-file-row';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = file.selected !== false;
+        cb.addEventListener('change', async () => {
+          const allChecked = [...partsList.querySelectorAll('input[type=checkbox]')].map((el, idx) => el.checked ? job.torrent.files[idx].index : null).filter(Boolean);
+          await api(`jobs/${job.id}/files`, { method: 'POST', body: JSON.stringify({ selectFile: allChecked.join(',') }) }).catch(err => toast(err.message, { tone: 'error' }));
+        });
+        const name = textElement('span', 'tf-name');
+        name.textContent = file.path || `File #${file.index}`;
+        name.title = file.path || '';
+        const size = textElement('span', 'tf-size');
+        const pct = file.length ? Math.min(100, Math.round((file.completedLength / file.length) * 100)) : 0;
+        size.textContent = `${formatBytes(file.length)} (${pct}%)`;
+        row.append(cb, name, size);
+        return row;
+      }));
+    } else if (Array.isArray(job.parts) && job.parts.length > 0) {
       partsList.replaceChildren(...job.parts.map((part, index) => {
         const item = document.createElement('div');
         item.className = 'segment-item';
@@ -1628,6 +1731,7 @@ function openDiagnostics() {
         ['Free disk space', typeof d.diskFree === 'number' ? formatBytes(d.diskFree) : 'Unknown'],
         ['Video engine', capability(d.extractor)],
         ['FFmpeg (video merging)', capability(d.ffmpeg)],
+        ['Torrent engine (aria2)', capability(d.aria2)],
         ['Python engine', capability(d.python)],
         ['Speed limit', d.speedLimit ? formatBytes(d.speedLimit) + '/s' : 'Unlimited'],
         ['Auto shutdown', d.autoShutdown ? 'On after downloads finish' : 'Off'],
@@ -1877,6 +1981,10 @@ function populateSettings() {
   $('#set-default-segments').value = String(settings.defaultSegments || 4);
   $('#set-global-limit').value = Math.round((settings.speedLimit || 0) / 1024);
   $('#set-main-max').value = String(Math.min(8, settings.queues?.main?.maxDownloads || 3));
+  const ratioEl = $('#set-torrent-ratio');
+  if (ratioEl) ratioEl.value = String(settings.torrentSeedRatio ?? 0);
+  const uploadEl = $('#set-torrent-upload-limit');
+  if (uploadEl) uploadEl.value = String(Math.round((settings.torrentUploadLimit || 0) / 1024));
   $('#set-auto-shutdown').checked = Boolean(settings.autoShutdown);
   const pauseWindow = settings.autoPause || {};
   $('#set-window-enabled').checked = Boolean(pauseWindow.enabled);
@@ -1956,6 +2064,16 @@ $('#set-global-limit').addEventListener('change', async event => {
     settings.speedLimit = kb * 1024;
     settingsNote(kb ? 'Speed limit applied.' : 'Speed limit removed.');
   } catch (error) { settingsNote(error.message, 'error'); }
+});
+$('#set-torrent-ratio')?.addEventListener('change', event => {
+  const ratio = Number(event.target.value);
+  if (!Number.isFinite(ratio) || ratio < 0 || ratio > 10) return settingsNote('Seed ratio must be between 0 and 10.', 'error');
+  void applySettings({ torrentSeedRatio: ratio }, ratio === 0 ? 'Torrents stop seeding when finished.' : `Torrent seed ratio set to ${ratio}.`);
+});
+$('#set-torrent-upload-limit')?.addEventListener('change', event => {
+  const kb = Number(event.target.value);
+  if (!Number.isFinite(kb) || kb < 0) return settingsNote('Enter 0 or a positive KB/s upload limit.', 'error');
+  void applySettings({ torrentUploadLimit: Math.round(kb * 1024) }, kb ? `Torrent upload limit set to ${kb} KB/s.` : 'Torrent upload limit removed.');
 });
 $('#set-main-max').addEventListener('change', async event => {
   const value = Number(event.target.value);
@@ -2565,9 +2683,9 @@ $('#import-file').addEventListener('change', async () => {
     if (file.name.toLowerCase().endsWith('.json')) {
       const data = JSON.parse(text);
       const array = Array.isArray(data) ? data : (Array.isArray(data?.jobs) ? data.jobs : []);
-      urls = array.map(entry => typeof entry === 'string' ? entry : entry?.url).filter(url => typeof url === 'string' && /^https?:\/\//i.test(url));
+      urls = array.map(entry => typeof entry === 'string' ? entry : entry?.url).filter(url => typeof url === 'string' && SUPPORTED_URL_RE.test(url));
     } else {
-      urls = text.split(/\r?\n/).map(line => line.trim()).filter(line => /^https?:\/\//i.test(line));
+      urls = text.split(/\r?\n/).map(line => line.trim()).filter(line => SUPPORTED_URL_RE.test(line));
     }
     const items = [...new Set(urls)].slice(0, 200);
     if (!items.length) return toast('No valid links found in the file.', { tone: 'warning' });
@@ -2641,9 +2759,13 @@ if (window.pidm) {
 document.addEventListener('drop', event => {
   event.preventDefault();
   const files = [...event.dataTransfer.files];
-  if (files.length) return toast('Dropping local files is not supported; paste a link instead.', { tone: 'warning' });
+  if (files.length) {
+    const torrent = files.find(f => f.name.toLowerCase().endsWith('.torrent'));
+    if (torrent) { void openAddDialog('', torrent); return; }
+    return toast('Only .torrent files can be dropped; paste a download link for other files.', { tone: 'warning' });
+  }
   const text = event.dataTransfer.getData('text');
-  if (text && /^https?:\/\//i.test(text)) openAddDialog(text.trim());
+  if (text && SUPPORTED_URL_RE.test(text.trim())) void openAddDialog(text.trim());
 });
 
 /* ---------- backdrop close for every dialog ---------- */

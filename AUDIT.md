@@ -48,8 +48,8 @@ Statuses: COMPLETE / PARTIAL / BROKEN / MISSING / UNSUPPORTED.
 | Speed limiter (global) | COMPLETE | tested |
 | Filename detection (Content-Disposition, content-type, URL) | COMPLETE | tested |
 | Publish conflict auto-rename | COMPLETE | tested |
-| FTP | UNSUPPORTED | scope: HTTP/HTTPS only |
-| Torrent | UNSUPPORTED | scope decision; not planned |
+| FTP | COMPLETE | `src/ftp.js` (FTP/FTPS, SIZE/MDTM/PASV/EPSV/REST resume), `ftp.test.js` |
+| Torrent | COMPLETE | `src/torrent.js` (`aria2c` JSON-RPC, magnet + `.torrent`, selective files, seed ratio), `torrent.test.js` |
 | Disk-space check before start | MISSING | plan: preflight + friendly ENOSPC mapping |
 | Duplicate URL detection | MISSING | plan: warn on same-URL active/completed job |
 | ETA / average speed / per-job speed | MISSING | engine has bandwidth window; UI lacks ETA/avg |

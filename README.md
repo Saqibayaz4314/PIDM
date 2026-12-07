@@ -33,10 +33,12 @@
 - **Video parallelism:** the Connections selection also sets the video fragment limit, capped at four for supported native HLS/DASH streams. Missing fragments fail the job rather than producing a silently incomplete video.
 - **Chrome and Edge integration:** send links through the context menu, extension toolbar or a floating download button over supported video players.
 - **IDM-style website popup:** a floating download bar appears over any downloadable link, and a hover button appears over video players — click to download immediately without leaving the page.
-- **Universal URL support:** any HTTP/HTTPS website; direct file links, video pages, and captured media streams are all supported.
+- **Universal URL support:** HTTP, HTTPS, FTP, FTPS, magnet links, `.torrent` files, video pages, and captured media streams are all supported.
+- **FTP / FTPS downloads:** native passive-mode (`EPSV`/`PASV`) FTP and explicit/implicit TLS FTPS with `SIZE`, `MDTM`, credentials, and `REST` resume support.
+- **BitTorrent & Magnet downloads:** powered by bundled `aria2c` (`1.37.0`) with DHT/PEX, `.torrent` file picker/drag-and-drop, selective file checkboxes, configurable seed ratio, and upload/download bandwidth limits.
 - **Automatic browser connection:** keep PIDM open; no manual pairing code or token copy/paste.
 - **Light, dark and system themes:** a consistent interface with a persisted appearance preference that follows the OS theme when set to System.
-- **Self-contained installer:** the Windows build includes Electron, yt-dlp, FFmpeg, FFprobe and the browser extension.
+- **Self-contained installer:** the Windows build includes Electron, yt-dlp, FFmpeg, FFprobe, aria2c and the browser extension.
 
 PIDM is independently implemented. It does not contain Internet Download Manager's proprietary code or binaries and is not affiliated with IDM. Website support comes from the available source streams and the bundled video tools; compatibility with every site is not promised.
 
@@ -155,6 +157,7 @@ Clone this repository or download its source ZIP. Open PowerShell in the project
 npm ci
 npm run setup:media
 npm run setup:ffmpeg
+npm run setup:aria2
 npm start
 ```
 
@@ -176,6 +179,7 @@ Open `http://127.0.0.1:17341/` and keep that terminal running. Only one PIDM ser
 | `npm run start:browser` | Run the local HTTP UI without Electron |
 | `npm run setup:media` | Install and verify the pinned yt-dlp executable |
 | `npm run setup:ffmpeg` | Install and verify the pinned FFmpeg build |
+| `npm run setup:aria2` | Install and verify the pinned aria2c BitTorrent engine |
 | `npm run assets` | Regenerate app/extension icons and shared extension styles |
 | `npm test` | Run the default automated test suite |
 | `npm run test:ui` | Verify themes and UI controls in an isolated fixture window |

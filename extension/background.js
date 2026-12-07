@@ -9,7 +9,7 @@ const DEFAULT_SETTINGS = {
   showConfirm: true,
   autoDownload: false,
   supportedTypes: '*',
-  excludedTypes: 'crx, xpi, torrent',
+  excludedTypes: 'crx, xpi',
   excludedSites: ''
 };
 
@@ -35,6 +35,97 @@ async function markBadge(ok) {
 
 const interceptedIds = new Set();
 const recentlySent = new Map();
+const tabMedia = new Map();
+const requestReferers = new Map();
+
+function classifyMediaStream(url, contentType = '', size = null) {
+  const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (!/^https?:\/\//i.test(url || '') || url.startsWith('http://127.0.0.1:17341')) return null;
+  let pathname = '';
+  try { pathname = new URL(url).pathname.toLowerCase(); } catch { return null; }
+  // Ignore HLS/DASH segment chunks (.ts, .m4s, fMP4 segment files) and small ad previews.
+  if (/\.(?:ts|m4s|aac|vtt|srt)$/i.test(pathname)) return null;
+  if (/(?:^|\/)(?:seg|chunk|frag)[_-]?\d+|_h264_\d+_|(?:^|[._-])\d{2,4}x\d{2,4}(?:[._-]|$)/i.test(pathname)) return null;
+  if (/mpegurl/i.test(ct) || /\.(?:m3u8)(?:$|[?#])/i.test(url)) {
+    const isMaster = /(?:^|\/)(?:playlist|master|index|manifest)\.m3u8$/i.test(pathname) || (size !== null && size > 0 && size < 4096);
+    return { kind: 'hls', priority: isMaster ? 4 : 3, label: isMaster ? 'HLS master (.m3u8)' : 'HLS stream (.m3u8)' };
+  }
+  if (ct === 'application/dash+xml' || /\.(?:mpd)(?:$|[?#])/i.test(url)) return { kind: 'dash', priority: 4, label: 'DASH stream (.mpd)' };
+  if (/^video\//i.test(ct) || /\.(?:mp4|webm|m4v|mov|mkv|flv)$/i.test(pathname)) {
+    if (size !== null && size > 0 && size < 500 * 1024) return null;
+    const ext = /\.(mp4|webm|m4v|mov|mkv|flv)$/i.exec(pathname)?.[1]?.toUpperCase() || ct.split('/')[1]?.toUpperCase() || 'VIDEO';
+    return { kind: 'video', priority: 2, label: `${ext} video` };
+  }
+  return null;
+}
+
+function recordTabMedia(tabId, entry) {
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  const list = tabMedia.get(tabId) || [];
+  const existing = list.findIndex(item => item.url === entry.url);
+  if (existing !== -1) {
+    list[existing] = { ...list[existing], ...entry };
+  } else {
+    list.push(entry);
+    if (list.length > 30) list.shift();
+  }
+  tabMedia.set(tabId, list);
+}
+
+function getTabMedia(tabId) {
+  const list = tabMedia.get(tabId) || [];
+  return [...list].sort((a, b) => (b.priority - a.priority) || ((b.size || 0) - (a.size || 0)) || (b.at - a.at));
+}
+
+if (chrome.webRequest?.onBeforeSendHeaders) {
+  chrome.webRequest.onBeforeSendHeaders.addListener(
+    details => {
+      const ref = details.requestHeaders?.find(h => h.name.toLowerCase() === 'referer')?.value;
+      if (ref) {
+        requestReferers.set(details.requestId, ref);
+        if (requestReferers.size > 500) requestReferers.delete(requestReferers.keys().next().value);
+      }
+    },
+    { urls: ['http://*/*', 'https://*/*'] },
+    ['requestHeaders']
+  );
+}
+
+if (chrome.webRequest?.onHeadersReceived) {
+  chrome.webRequest.onHeadersReceived.addListener(
+    details => {
+      if (details.tabId < 0 || details.statusCode < 200 || details.statusCode >= 400) return;
+      const headers = details.responseHeaders || [];
+      const ct = headers.find(h => h.name.toLowerCase() === 'content-type')?.value || '';
+      const lenRaw = headers.find(h => h.name.toLowerCase() === 'content-length')?.value;
+      const size = lenRaw && /^\d+$/.test(lenRaw.trim()) ? Number(lenRaw.trim()) : null;
+      const kind = classifyMediaStream(details.url, ct, size);
+      if (!kind) return;
+      const referer = requestReferers.get(details.requestId) || details.documentUrl || details.initiator || undefined;
+      requestReferers.delete(details.requestId);
+      recordTabMedia(details.tabId, {
+        url: details.url,
+        kind: kind.kind,
+        priority: kind.priority,
+        label: kind.label,
+        size,
+        referer,
+        at: Date.now()
+      });
+    },
+    { urls: ['http://*/*', 'https://*/*'] },
+    ['responseHeaders']
+  );
+}
+
+if (chrome.webNavigation?.onBeforeNavigate) {
+  chrome.webNavigation.onBeforeNavigate.addListener(details => {
+    if (details.frameId === 0) tabMedia.delete(details.tabId);
+  });
+}
+if (chrome.tabs?.onRemoved) {
+  chrome.tabs.onRemoved.addListener(tabId => { tabMedia.delete(tabId); });
+}
 
 async function getSettings() {
   try {
@@ -45,7 +136,12 @@ async function getSettings() {
 }
 
 async function sendUrl(url, mode = 'auto', browserMedia = {}) {
-  if (!/^https?:\/\//i.test(url || '')) return { ok: false, error: 'Only direct HTTP and HTTPS URLs are supported.' };
+  const cleanUrl = String(url || '').trim();
+  const isMagnet = /^magnet:\?/i.test(cleanUrl);
+  if (!/^(?:https?:\/\/|ftps?:\/\/)/i.test(cleanUrl) && !isMagnet) {
+    return { ok: false, error: 'Only HTTP, HTTPS, FTP, FTPS, and magnet links are supported.' };
+  }
+  const effectiveMode = isMagnet ? 'torrent' : mode;
 
   // Avoid duplicate concurrent submission of the exact same URL within 3 seconds
   const now = Date.now();
@@ -60,16 +156,16 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
   }
 
   try {
-    if (mode === 'video') {
+    if (effectiveMode === 'video') {
       const { id } = await api('jobs', {
-        url, mode, segments: browserMedia.segments ?? 4, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
+        url: cleanUrl, mode: effectiveMode, segments: browserMedia.segments ?? 4, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
         referer: browserMedia.referer, quality: browserMedia.quality ?? 'best', usePython: false,
       });
       await markBadge(true);
       return { ok: true, id };
     }
     const { id } = await api('jobs', {
-      url, mode, segments: browserMedia.segments ?? 8, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
+      url: cleanUrl, mode: effectiveMode, segments: browserMedia.segments ?? 8, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
       referer: browserMedia.referer, name: browserMedia.name, paused: browserMedia.paused, queue: browserMedia.queue
     });
     await markBadge(true);
@@ -98,7 +194,7 @@ async function sendContentMessage(tabId, message) {
 function shouldIntercept(downloadItem, settings) {
   if (!settings.interceptionEnabled) return false;
   const url = downloadItem.finalUrl || downloadItem.url || '';
-  if (!/^https?:\/\//i.test(url)) return false;
+  if (!/^(?:https?:\/\/|ftps?:\/\/)/i.test(url)) return false;
 
   // Check excluded domains
   try {
@@ -195,10 +291,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
+  if (message.type === 'get-tab-media') {
+    sendResponse({ ok: true, streams: getTabMedia(sender.tab?.id) });
+    return;
+  }
   if (message.type === 'video-formats') {
-    void api('media/formats', { url: message.url, mediaUrl: message.mediaUrl, userAgent: message.userAgent })
-      .then(result => sendResponse({ ok: true, ...result }))
-      .catch(error => sendResponse({ ok: false, error: error.message }));
+    const streams = getTabMedia(sender.tab?.id);
+    const passedMatch = message.mediaUrl ? streams.find(s => s.url === message.mediaUrl) : null;
+    const topMaster = !message.explicitStream && streams[0] && (!passedMatch || streams[0].priority > passedMatch.priority) ? streams[0] : null;
+    const chosen = topMaster || passedMatch || streams[0] || null;
+    const mediaUrl = topMaster ? topMaster.url : (message.mediaUrl || chosen?.url);
+    const referer = message.referer || chosen?.referer;
+    void api('media/formats', { url: message.url, mediaUrl, userAgent: message.userAgent, referer })
+      .then(result => sendResponse({ ok: true, ...result, streams, resolvedMediaUrl: mediaUrl || result.resolvedMediaUrl, resolvedReferer: referer }))
+      .catch(error => sendResponse({ ok: false, error: error.message, streams, resolvedMediaUrl: mediaUrl, resolvedReferer: referer }));
     return true;
   }
   if (message.type === 'job-status') {
@@ -232,7 +338,7 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     void sendContentMessage(tab.id, { type: 'pidm-grab-all', url: info.pageUrl });
   } else if (info.menuItemId === 'personal-download-selection') {
     const text = (info.selectionText || '').trim();
-    if (/^https?:\/\//i.test(text)) {
+    if (/^(?:https?:\/\/|ftps?:\/\/|magnet:\?)/i.test(text)) {
       void sendUrl(text, 'auto', { referer: info.pageUrl });
     }
   } else if (info.menuItemId === 'personal-open-manager') {

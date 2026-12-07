@@ -1,10 +1,12 @@
-import { link, mkdir, open, rm, copyFile, stat, statfs } from 'node:fs/promises';
+import { link, mkdir, open, rm, copyFile, stat, statfs, readdir, rename, cp, writeFile, readFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { downloadMedia, mediaMode, mediaInput, mediaSource, videoQuality, ffmpegAvailable } from './media.js';
+import { downloadMedia, discoverStreamInHtml, mediaMode, mediaInput, mediaSource, videoQuality, ffmpegAvailable } from './media.js';
+import { probeFtp, downloadFtp } from './ftp.js';
+import { TorrentEngine, isMagnetUrl, isTorrentUrl, parseMagnetInfo } from './torrent.js';
 import { TransferPool, TransferError } from './transfer.js';
 import { writeHistory, readHistory } from './history.js';
 import { runtimeResources } from './resources.js';
@@ -114,6 +116,7 @@ export class DownloadManager {
     this.lastNotify = 0;
     this.closing = false;
     this.starting = false;
+    this.allowPrivateUrls = options.allowPrivateUrls === true;
     this.pythonEnabled = options.pythonEnabled === true;
     this.speedLimit = options.speedLimit ?? 0; // bytes per second, 0 = unlimited
     this.scheduleAt = options.scheduleAt ?? null; // timestamp to start all queued jobs
@@ -135,6 +138,16 @@ export class DownloadManager {
     this.launchAtLogin = Boolean(options.launchAtLogin);
     this.startMinimized = Boolean(options.startMinimized);
     this.closeToTray = Boolean(options.closeToTray);
+    this.torrentSeedRatio = Number.isFinite(Number(options.torrentSeedRatio)) ? Math.max(0, Number(options.torrentSeedRatio)) : 0;
+    this.torrentUploadLimit = Number.isFinite(Number(options.torrentUploadLimit)) ? Math.max(0, Math.round(Number(options.torrentUploadLimit))) : 0;
+    this.torrentEngine = new TorrentEngine({
+      ...(options.torrent || {}),
+      stateDir: join(this.dataDir, '.parts'),
+      downloadDir: this.root,
+      seedRatio: this.torrentSeedRatio,
+      downloadLimit: this.speedLimit,
+      uploadLimit: this.torrentUploadLimit
+    });
     this.proxy = options.proxy && typeof options.proxy === 'object' ? {
       enabled: Boolean(options.proxy.enabled),
       type: options.proxy.type === 'socks5' ? 'socks5' : 'http',
@@ -254,6 +267,10 @@ export class DownloadManager {
     this.overwriteMode = settings.overwriteMode === 'replace' ? 'replace' : 'rename';
     this.downloadDir = typeof settings.downloadDir === 'string' && settings.downloadDir ? settings.downloadDir : null;
     this.pythonEnabled = settings.pythonEnabled === undefined ? this.pythonEnabled : Boolean(settings.pythonEnabled);
+    if (Number.isFinite(Number(settings.torrentSeedRatio))) this.torrentSeedRatio = Math.max(0, Math.min(10, Number(settings.torrentSeedRatio)));
+    if (Number.isFinite(Number(settings.torrentUploadLimit))) this.torrentUploadLimit = Math.max(0, Math.round(Number(settings.torrentUploadLimit)));
+    this.torrentEngine.downloadDir = this.root;
+    void this.torrentEngine.setGlobalLimits({ downloadLimit: this.speedLimit, uploadLimit: this.torrentUploadLimit, seedRatio: this.torrentSeedRatio });
     if (Array.isArray(settings.scheduledTasks)) {
       this.scheduledTasks = settings.scheduledTasks.filter(task => task && typeof task === 'object' && typeof task.id === 'string' && TASK_ACTIONS.has(task.action) && TASK_REPEATS.has(task.repeat) && Number.isFinite(task.at));
     }
@@ -278,7 +295,7 @@ export class DownloadManager {
     const now = Date.now();
     return [...this.jobs.values()].map(job => {
       const window = job._window = (job._window || []).filter(entry => now - entry.t <= 5000);
-      const speed = window.reduce((sum, entry) => sum + entry.b, 0) / 5;
+      const speed = job.mode === 'torrent' && job._torrentSpeed > 0 ? job._torrentSpeed : window.reduce((sum, entry) => sum + entry.b, 0) / 5;
       const eta = speed > 0 && job.total && job.received < job.total ? Math.ceil((job.total - job.received) / speed) : null;
       return {
         id: job.id, url: job.url, name: job.name, status: job.status, total: job.total, received: job.received,
@@ -288,6 +305,7 @@ export class DownloadManager {
         ranges: Boolean(job.ranges), finalUrl: job.finalUrl ?? null, checksum: job.checksum ?? null,
         queue: job.queue ?? 'main', priority: job.priority ?? 0, startAt: job.startAt ?? null,
         category: job.category ?? null, segments: job.segmentsRequested,
+        torrent: job.torrent ?? null,
         path: job.savedPath ?? join(this.root, job.name)
       };
     });
@@ -314,6 +332,7 @@ export class DownloadManager {
 
   setSpeedLimit(bytesPerSecond) {
     this.speedLimit = Math.max(0, Number(bytesPerSecond) || 0);
+    void this.torrentEngine.setGlobalLimits({ downloadLimit: this.speedLimit });
     return this.persistSettings();
   }
 
@@ -337,7 +356,8 @@ export class DownloadManager {
       theme: this.theme, defaultQueue: this.defaultQueue, defaultSegments: this.defaultSegments, categories: this.categories,
       launchAtLogin: this.launchAtLogin, startMinimized: this.startMinimized, closeToTray: this.closeToTray,
       preferences: this.preferences, overwriteMode: this.overwriteMode, downloadDir: this.downloadDir,
-      pythonEnabled: this.pythonEnabled, scheduledTasks: this.scheduledTasks
+      pythonEnabled: this.pythonEnabled, scheduledTasks: this.scheduledTasks,
+      torrentSeedRatio: this.torrentSeedRatio, torrentUploadLimit: this.torrentUploadLimit
     };
   }
 
@@ -368,6 +388,8 @@ export class DownloadManager {
       overwriteMode: this.overwriteMode,
       downloadDir: this.downloadDir,
       pythonEnabled: this.pythonEnabled,
+      torrentSeedRatio: this.torrentSeedRatio,
+      torrentUploadLimit: this.torrentUploadLimit,
       proxy: { ...this.proxy }
     };
   }
@@ -432,6 +454,16 @@ export class DownloadManager {
           password: typeof value.password === 'string' ? value.password.slice(0, 100) : ''
         };
         this.pool.setProxy(this.proxy);
+      } else if (key === 'torrentSeedRatio') {
+        const ratio = Number(value);
+        if (!Number.isFinite(ratio) || ratio < 0 || ratio > 10) throw new Error('Seed ratio must be between 0 and 10');
+        this.torrentSeedRatio = ratio;
+        void this.torrentEngine.setGlobalLimits({ seedRatio: this.torrentSeedRatio });
+      } else if (key === 'torrentUploadLimit') {
+        const limit = Number(value);
+        if (!Number.isFinite(limit) || limit < 0) throw new Error('Torrent upload limit must be 0 or greater');
+        this.torrentUploadLimit = Math.round(limit);
+        void this.torrentEngine.setGlobalLimits({ uploadLimit: this.torrentUploadLimit });
       } else if (['notifications', 'clipboardWatching', 'launchAtLogin', 'startMinimized', 'closeToTray', 'pythonEnabled'].includes(key)) {
         if (typeof value !== 'boolean') throw new Error(`${key} must be true or false`);
         this[key] = value;
@@ -521,6 +553,9 @@ export class DownloadManager {
     this.launchAtLogin = false;
     this.startMinimized = false;
     this.closeToTray = false;
+    this.torrentSeedRatio = 0;
+    this.torrentUploadLimit = 0;
+    void this.torrentEngine.setGlobalLimits({ downloadLimit: 0, uploadLimit: 0, seedRatio: 0 });
     this.proxy = { enabled: false, type: 'http', host: '', port: 8080, auth: false, username: '', password: '' };
     this.pool.setProxy(this.proxy);
     this.armSchedule();
@@ -870,9 +905,21 @@ export class DownloadManager {
 
   async add(url, requestedName, segments = this.defaultSegments, requestedMode = 'auto', browserMedia = {}, usePython = false) {
     if (this.closing) throw new Error('PIDM is closing');
-    const input = mediaInput(url, browserMedia);
+    let torrentBytes = null;
+    let effectiveUrl = url;
+    let effectiveMode = requestedMode;
+    if (browserMedia?.torrentBase64) {
+      if (typeof browserMedia.torrentBase64 !== 'string') throw new Error('Invalid torrent file data');
+      torrentBytes = Buffer.from(browserMedia.torrentBase64, 'base64');
+      if (!torrentBytes.length || torrentBytes.length > 10 * 1024 * 1024) throw new Error('Torrent file must be between 1 byte and 10 MB');
+      const fileHash = createHash('sha256').update(torrentBytes).digest('hex');
+      if (!effectiveUrl) effectiveUrl = `torrent://local/${fileHash}`;
+      effectiveMode = 'torrent';
+    }
+    const input = mediaInput(effectiveUrl, browserMedia);
     if (!Number.isInteger(segments) || segments < 1 || segments > MAX_SEGMENTS) throw new Error('Connections must be 1-8');
-    mediaMode(input.url, requestedMode);
+    const resolvedMode = mediaMode(input.url, effectiveMode);
+    if (resolvedMode === 'torrent') effectiveMode = 'torrent';
     const quality = videoQuality(browserMedia.quality);
     const checksum = browserMedia.checksum === undefined || browserMedia.checksum === null ? null : String(browserMedia.checksum).toLowerCase();
     if (checksum !== null && !/^[a-f0-9]{64}$/.test(checksum)) throw new Error('Checksum must be a 64-character SHA-256 value');
@@ -882,7 +929,10 @@ export class DownloadManager {
     const paused = browserMedia.paused === true;
     const startAt = browserMedia.startAt === undefined || browserMedia.startAt === null ? null : Number(browserMedia.startAt);
     if (startAt !== null && (!Number.isFinite(startAt) || startAt < 0)) throw new Error('Start time is invalid');
-    const name = safeName(requestedName || nameFromUrl(url));
+    const selectFile = browserMedia.selectFile ? String(browserMedia.selectFile).trim() : null;
+    if (selectFile !== null && selectFile !== '' && !/^[\d,-]+$/.test(selectFile)) throw new Error('Invalid torrent file selection');
+    const defaultName = isMagnetUrl(input.url) ? parseMagnetInfo(input.url).name : nameFromUrl(input.url);
+    const name = safeName(requestedName || defaultName);
     for (const existing of this.jobs.values()) {
       if (existing.url === input.url && existing.name === name && ['queued', 'downloading', 'paused'].includes(existing.status)) {
         const error = new Error('This download is already in the list. Change its name to add it again.');
@@ -890,7 +940,18 @@ export class DownloadManager {
         throw error;
       }
     }
-    const job = { id: randomUUID(), ...input, name, explicitName: Boolean(requestedName), mode: requestedMode, quality, checksum, segmentsRequested: segments, status: paused ? 'paused' : 'queued', queue, priority, category, startAt, createdAt: Date.now(), startedAt: null, completedAt: null, total: null, received: 0, error: null, detail: null, parts: [], usePython };
+    const job = {
+      id: randomUUID(), ...input, name, explicitName: Boolean(requestedName),
+      mode: effectiveMode, quality, checksum, segmentsRequested: segments,
+      status: paused ? 'paused' : 'queued', queue, priority, category, startAt,
+      createdAt: Date.now(), startedAt: null, completedAt: null,
+      total: null, received: 0, error: null, detail: null, parts: [], usePython,
+      selectFile: selectFile || null, torrent: null
+    };
+    if (torrentBytes) {
+      await mkdir(join(this.dataDir, '.parts'), { recursive: true });
+      await writeFile(this.torrentFilePath(job), torrentBytes);
+    }
     this.jobs.set(job.id, job);
     await this.persist();
     this.start();
@@ -974,7 +1035,7 @@ export class DownloadManager {
         if (queue.paused) continue;
         const runningInQueue = [...this.activeRuns.keys()].filter(id => this.jobs.get(id)?.queue === job.queue).length;
         if (runningInQueue >= queue.maxDownloads) continue;
-        const host = new URL(job.url).hostname;
+        const host = (job.mode === 'torrent' || /^(?:magnet|torrent):/i.test(job.url)) ? `torrent:${job.id}` : new URL(job.url).hostname;
         if ((this.activeHosts.get(host) || 0) >= this.maxPerHost) continue;
         const controller = new AbortController();
         this.controllers.set(job.id, controller);
@@ -1053,11 +1114,25 @@ export class DownloadManager {
     this.taskTimers.clear();
     const paused = await Promise.allSettled([...this.jobs.values()].map(job => this.pause(job.id)));
     const settled = await Promise.allSettled([...this.activeRuns.values()]);
+    await this.torrentEngine.shutdown().catch(() => {});
     await this.pendingSave;
     await this.pendingSettingsSave;
     await this.pendingAnalyticsSave;
     const failed = [...paused, ...settled].find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
+  }
+
+  async setTorrentFiles(id, selectFile) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error('Download not found');
+    const clean = selectFile ? String(selectFile).trim() : null;
+    if (clean !== null && clean !== '' && !/^[\d,-]+$/.test(clean)) throw new Error('Invalid torrent file selection');
+    job.selectFile = clean || null;
+    if (job._torrentGid) {
+      await this.torrentEngine.changeOption(job._torrentGid, { 'select-file': job.selectFile || '' }).catch(() => {});
+    }
+    await this.persist();
+    this.notify(true);
   }
 
   retryNote(job) {
@@ -1082,8 +1157,8 @@ export class DownloadManager {
     const directory = this.mediaPath(job);
     await mkdir(directory, { recursive: true });
     let lastReceived = 0;
-    const output = await downloadMedia(source.target, {
-      root: directory, signal, quality: job.quality, referer: source.referer, userAgent: job.userAgent,
+    const runDownload = (targetUrl, ref) => downloadMedia(targetUrl, {
+      root: directory, signal, quality: job.quality, referer: ref, userAgent: job.userAgent,
       fragments: Math.min(4, job.segmentsRequested),
       onProgress: (received, total) => {
         if (received !== null && received < lastReceived) lastReceived = 0;
@@ -1102,6 +1177,25 @@ export class DownloadManager {
       },
       onTitle: title => { job.name = safeName(title); this.notify(); }
     });
+
+    let output;
+    try {
+      output = await runDownload(source.target, source.referer);
+    } catch (error) {
+      if (!job.mediaUrl && /Unsupported URL/i.test(error.message)) {
+        const discovered = await discoverStreamInHtml(job.url, { userAgent: job.userAgent, signal }).catch(() => null);
+        if (discovered?.mediaUrl) {
+          job.mediaUrl = discovered.mediaUrl;
+          if (!job.explicitName && discovered.title) job.name = safeName(discovered.title);
+          lastReceived = 0;
+          output = await runDownload(discovered.mediaUrl, job.url);
+        } else {
+          throw error;
+        }
+      } else {
+        throw error;
+      }
+    }
     job.name = output.name;
     job.received = output.size;
     job.total = output.size;
@@ -1109,11 +1203,255 @@ export class DownloadManager {
     await this.publish(job, join(directory, output.name), signal);
   }
 
+  async runFtp(job, signal) {
+    const info = await probeFtp(job.url, { signal, allowPrivateUrls: this.allowPrivateUrls });
+    signal.throwIfAborted();
+    job.detail = null;
+    if (!job.explicitName && info.filename) job.name = safeName(info.filename);
+    if (job.parts.length && (job.total !== info.total || job.lastModified !== info.lastModified || !info.ranges)) {
+      await this.clearParts(job);
+    }
+    Object.assign(job, {
+      total: info.total,
+      etag: null,
+      lastModified: info.lastModified,
+      finalUrl: info.finalUrl,
+      ranges: Boolean(info.ranges)
+    });
+    if (job.total !== null) {
+      const needed = job.total + 64 * 1024 * 1024;
+      const free = await this.freeSpace();
+      if (free !== null && free < needed) {
+        throw new Error(`Not enough disk space: the download needs ${formatBytes(needed)} but only ${formatBytes(free)} is free`);
+      }
+    }
+    const fresh = !job.parts.length;
+    if (fresh) job.parts = [{ start: 0, end: info.total ? info.total - 1 : null, done: 0 }];
+    const handle = await this.prepareFile(job, fresh);
+    let done = job.parts[0].done || 0;
+    if (!info.ranges && done > 0) {
+      done = 0;
+      job.parts[0].done = 0;
+      job.received = 0;
+      await handle.truncate(0);
+    }
+    try {
+      await this.persist();
+      let lastCheckpoint = Date.now();
+      let windowBytes = 0;
+      let windowStart = Date.now();
+      await downloadFtp(job.url, {
+        offset: done,
+        signal,
+        allowPrivateUrls: this.allowPrivateUrls,
+        onData: async chunk => {
+          signal.throwIfAborted();
+          if (this.speedLimit > 0) {
+            const now = Date.now();
+            if (now - windowStart >= 1000) { windowStart = now; windowBytes = 0; }
+            windowBytes += chunk.length;
+            if (windowBytes > this.speedLimit) {
+              await new Promise(resolve => setTimeout(resolve, 1000));
+              windowStart = Date.now();
+              windowBytes = 0;
+            }
+          }
+          await writeAt(handle, chunk, done);
+          done += chunk.length;
+          job.received = done;
+          if (!this._bandwidth.since) this._bandwidth.since = Date.now();
+          this._bandwidth.total += chunk.length;
+          this._bandwidth.window.push({ t: Date.now(), b: chunk.length });
+          job._window = job._window || [];
+          job._window.push({ t: Date.now(), b: chunk.length });
+          this.notify();
+          if (Date.now() - lastCheckpoint >= 1000) {
+            lastCheckpoint = Date.now();
+            await handle.sync();
+            job.parts[0].done = done;
+            await this.persist();
+          }
+        }
+      });
+      await handle.sync();
+      job.parts[0].done = done;
+      await this.persist();
+      signal.throwIfAborted();
+      const size = (await handle.stat()).size;
+      if (job.total !== null && (size !== job.total || job.received !== job.total)) {
+        throw new Error('Downloaded file size does not match the source');
+      }
+    } finally {
+      await handle.close();
+    }
+    signal.throwIfAborted();
+    if (job.checksum) await this.verifyChecksum(job, this.dataPath(job), signal);
+    await this.publish(job, this.dataPath(job), signal);
+  }
+
+  async runTorrent(job, signal) {
+    const stagingDir = this.torrentPath(job);
+    await mkdir(stagingDir, { recursive: true });
+    let torrentBase64 = null;
+    try {
+      torrentBase64 = (await readFile(this.torrentFilePath(job))).toString('base64');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (!torrentBase64) {
+      const savedMeta = (await readdir(stagingDir)).find(name => /^[a-f0-9]{40}\.torrent$/i.test(name));
+      if (savedMeta) {
+        torrentBase64 = (await readFile(join(stagingDir, savedMeta))).toString('base64');
+      }
+    }
+
+    let gid = torrentBase64
+      ? await this.torrentEngine.addTorrent(torrentBase64, { dir: stagingDir, selectFile: job.selectFile, seedRatio: this.torrentSeedRatio })
+      : await this.torrentEngine.addUri(job.url, { dir: stagingDir, selectFile: job.selectFile, seedRatio: this.torrentSeedRatio });
+    job._torrentGid = gid;
+    let lastReceived = job.received || 0;
+    let finalStatus = null;
+
+    const waitTick = (ms = 800) => new Promise(resolve => {
+      if (signal.aborted) { resolve(); return; }
+      const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+      const onAbort = () => { clearTimeout(timer); resolve(); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+    try {
+      let consecutiveRpcErrors = 0;
+      while (!signal.aborted) {
+        let st;
+        try {
+          st = await this.torrentEngine.status(gid);
+          if (st.followedBy?.length) {
+            gid = st.followedBy[0];
+            job._torrentGid = gid;
+            lastReceived = 0;
+            st = await this.torrentEngine.status(gid);
+          }
+          consecutiveRpcErrors = 0;
+        } catch (pollError) {
+          if (signal.aborted) break;
+          consecutiveRpcErrors++;
+          const isTransient = pollError.name === 'TimeoutError' || /timeout|aborted|ECONNREFUSED|fetch failed/i.test(pollError.message || '');
+          if (!isTransient || consecutiveRpcErrors > 10) throw pollError;
+          job.detail = 'Waiting for torrent engine response...';
+          this.notify();
+          await waitTick(1000);
+          continue;
+        }
+        if (st.isMetadata) {
+          job._torrentSpeed = 0;
+          job.total = null;
+          job.received = 0;
+          job.detail = st.connections > 0
+            ? `Fetching torrent metadata (Peers: ${st.connections})...`
+            : 'Searching DHT & trackers for peers...';
+        } else {
+          job._torrentSpeed = st.downloadSpeed || 0;
+          if (!job.explicitName && st.name) job.name = safeName(st.name);
+          if (st.total !== null) job.total = st.total;
+          if (st.received >= 0) {
+            const delta = st.received > lastReceived ? st.received - lastReceived : 0;
+            lastReceived = st.received;
+            job.received = st.received;
+            if (delta > 0) {
+              if (!this._bandwidth.since) this._bandwidth.since = Date.now();
+              this._bandwidth.total += delta;
+              this._bandwidth.window.push({ t: Date.now(), b: delta });
+              job._window = job._window || [];
+              job._window.push({ t: Date.now(), b: delta });
+            }
+          }
+          job.torrent = {
+            infoHash: st.infoHash,
+            seeders: st.seeders,
+            connections: st.connections,
+            uploadSpeed: st.uploadSpeed,
+            files: st.files.slice(0, 200),
+            selectFile: job.selectFile ?? null
+          };
+          job.detail = st.total === null
+            ? 'Preparing torrent files...'
+            : `Seeds: ${st.seeders} · Peers: ${st.connections}`;
+        }
+        this.notify();
+
+        if (st.status === 'complete') { finalStatus = st; break; }
+        if (st.status === 'error') throw new Error(st.errorMessage || 'Torrent download failed');
+        if (st.status === 'removed') throw new Error('Torrent task was removed');
+        await waitTick();
+      }
+      signal.throwIfAborted();
+      await this.publishTorrent(job, stagingDir, finalStatus, signal);
+    } finally {
+      delete job._torrentGid;
+      delete job._torrentSpeed;
+      if (signal.aborted) {
+        await this.torrentEngine.pause(gid).catch(() => {});
+        await this.torrentEngine.remove(gid).catch(() => {});
+      }
+    }
+  }
+
+  async moveEntry(src, dest) {
+    try {
+      await rename(src, dest);
+    } catch (error) {
+      if (error.code !== 'EXDEV') throw error;
+      await cp(src, dest, { recursive: true, force: false, errorOnExist: true });
+      await rm(src, { recursive: true, force: true });
+    }
+  }
+
+  async publishTorrent(job, stagingDir, statusInfo, signal) {
+    signal.throwIfAborted();
+    const entries = (await readdir(stagingDir)).filter(entry => {
+      if (entry.endsWith('.aria2')) return false;
+      if (statusInfo?.infoHash && entry.toLowerCase() === `${statusInfo.infoHash.toLowerCase()}.torrent`) return false;
+      return true;
+    });
+    if (!entries.length) throw new Error('Torrent finished without output files');
+    let targetName = safeName(job.name.replace(/\.torrent$/i, '') || 'torrent');
+    let dest = join(this.root, targetName);
+    const exists = await stat(dest).then(() => true, err => err.code !== 'ENOENT');
+    if (exists) {
+      if (this.overwriteMode === 'replace') await rm(dest, { recursive: true, force: true });
+      else {
+        targetName = await this.nextAvailableName(targetName);
+        dest = join(this.root, targetName);
+      }
+    }
+    job.name = targetName;
+    if (entries.length === 1) {
+      await this.moveEntry(join(stagingDir, entries[0]), dest);
+    } else {
+      await mkdir(dest, { recursive: true });
+      for (const entry of entries) {
+        await this.moveEntry(join(stagingDir, entry), join(dest, entry));
+      }
+    }
+    job.status = 'completed';
+    job.completedAt = Date.now();
+    job.total = job.received;
+    job.savedPath = dest;
+    this.recordAnalytics(job).catch(() => {});
+    try { await this.clearParts(job, false); }
+    catch { job.cleanupPending = true; }
+  }
+
   async run(job, signal) {
     try {
       await this.persist();
       signal.throwIfAborted();
-      if (mediaMode(job.url, job.mode || 'auto') === 'video') await this.runMedia(job, signal);
+      const effectiveMode = mediaMode(job.url, job.mode || 'auto');
+      if (effectiveMode === 'torrent' || isMagnetUrl(job.url) || isTorrentUrl(job.url) || (effectiveMode === 'direct' && job.name.toLowerCase().endsWith('.torrent') && job.mode === 'auto')) {
+        job.mode = 'torrent';
+        await this.runTorrent(job, signal);
+      } else if (/^ftps?:/i.test(job.url)) await this.runFtp(job, signal);
+      else if (effectiveMode === 'video') await this.runMedia(job, signal);
       else if (job.usePython && this.pythonEnabled) await this.runPython(job, signal);
       else {
         const info = await this.probe(job, signal);
@@ -1123,7 +1461,32 @@ export class DownloadManager {
           job.mode = 'video';
           await this.persist();
           await this.runMedia(job, signal);
-        } else await this.runFile(job, info, signal);
+        } else {
+          await this.runFile(job, info, signal);
+          const isTorrentPayload = (job.mode || 'auto') === 'auto' && (
+            info.contentType === 'application/x-bittorrent' ||
+            (info.filename && info.filename.toLowerCase().endsWith('.torrent')) ||
+            job.name.toLowerCase().endsWith('.torrent')
+          );
+          if (isTorrentPayload && job.savedPath) {
+            const torrentBuf = await readFile(job.savedPath).catch(() => null);
+            if (torrentBuf?.length && torrentBuf.length <= 10 * 1024 * 1024) {
+              await rm(job.savedPath, { force: true }).catch(() => {});
+              await mkdir(join(this.dataDir, '.parts'), { recursive: true });
+              await writeFile(this.torrentFilePath(job), torrentBuf);
+              job.status = 'downloading';
+              job.mode = 'torrent';
+              job.savedPath = null;
+              job.completedAt = null;
+              job.received = 0;
+              job.total = null;
+              job.name = safeName((info.filename || job.name).replace(/\.torrent$/i, '') || 'torrent');
+              job.explicitName = false;
+              await this.persist();
+              await this.runTorrent(job, signal);
+            }
+          }
+        }
       }
     } catch (error) {
       if (job.status !== 'paused') {
@@ -1168,6 +1531,14 @@ export class DownloadManager {
 
   partPath(job, index) { return join(this.dataDir, '.parts', job.id + '.' + index); }
   dataPath(job) { return join(this.dataDir, '.parts', job.id + '.data'); }
+  torrentFilePath(job) {
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(job.id)) throw new Error('Invalid download identity');
+    return join(this.dataDir, '.parts', job.id + '.torrentfile');
+  }
+  torrentPath(job) {
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(job.id)) throw new Error('Invalid download identity');
+    return join(this.dataDir, '.parts', job.id + '.torrent');
+  }
   mediaPath(job) {
     if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(job.id)) throw new Error('Invalid download identity');
     return join(this.dataDir, '.parts', job.id + '.media');
@@ -1175,7 +1546,14 @@ export class DownloadManager {
 
   async clearParts(job, resetProgress = true) {
     const legacyCount = job.storage === STORAGE ? job.legacyPartCount || 0 : job.parts.length;
-    await Promise.all([rm(this.dataPath(job), { force: true }), rm(join(this.dataDir, '.parts', job.id + '.assembling'), { force: true }), rm(this.mediaPath(job), { recursive: true, force: true }), ...Array.from({ length: legacyCount }, (_, index) => rm(this.partPath(job, index), { force: true }))]);
+    await Promise.all([
+      rm(this.dataPath(job), { force: true }),
+      rm(join(this.dataDir, '.parts', job.id + '.assembling'), { force: true }),
+      rm(this.mediaPath(job), { recursive: true, force: true }),
+      rm(this.torrentPath(job), { recursive: true, force: true }),
+      rm(this.torrentFilePath(job), { force: true }),
+      ...Array.from({ length: legacyCount }, (_, index) => rm(this.partPath(job, index), { force: true }))
+    ]);
     job.parts = [];
     delete job.legacyPartCount;
     delete job.cleanupPending;

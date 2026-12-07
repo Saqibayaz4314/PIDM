@@ -7,6 +7,8 @@ const required = [
   'bin/yt-dlp.exe',
   'bin/ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe',
   'bin/ffmpeg-9.0.2-essentials_build/LICENSE',
+  'bin/aria2-1.37.0-win-64bit-build1/aria2c.exe',
+  'bin/aria2-1.37.0-win-64bit-build1/COPYING',
   'tools/pidm_downloader.py',
   'extension/content.js',
   'extension/popup.html',

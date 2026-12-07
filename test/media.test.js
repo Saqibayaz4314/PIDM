@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { downloadMedia, mediaMode, inspectMedia, qualityChoices, formatSelection, videoQuality, mediaInput, mediaSource } from '../src/media.js';
+import { downloadMedia, discoverStreamInHtml, mediaMode, inspectMedia, qualityChoices, formatSelection, videoQuality, mediaInput, mediaSource } from '../src/media.js';
 
 test('website video mode selects extractor without changing direct links', () => {
   assert.equal(mediaMode('https://www.youtube.com/watch?v=example'), 'video');
@@ -77,5 +78,31 @@ test('media process reports title, bytes, and finished file', async () => {
     assert.equal((await readFile(join(root, output.name))).length, 128);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('mediaSource preserves explicit iframe referer and discoverStreamInHtml extracts embedded m3u8 streams', async () => {
+  const iframePlayer = mediaInput('https://parent.example.test/video', {
+    mediaUrl: 'https://cdn.example.test/video/master.m3u8',
+    referer: 'https://embed.example.test/play/123'
+  });
+  assert.deepEqual(mediaSource(iframePlayer), {
+    target: 'https://cdn.example.test/video/master.m3u8',
+    referer: 'https://embed.example.test/play/123'
+  });
+
+  const server = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<html><head><title>Sample Embed</title></head><body><script>const cfg = {"file":"https:\\/\\/cdn.example.test\\/hls\\/stream.m3u8?t=1"};</script></body></html>');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const discovered = await discoverStreamInHtml(`http://127.0.0.1:${server.address().port}/play/123`);
+    assert.deepEqual(discovered, {
+      mediaUrl: 'https://cdn.example.test/hls/stream.m3u8?t=1',
+      title: 'Sample Embed'
+    });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
   }
 });

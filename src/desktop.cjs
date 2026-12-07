@@ -217,7 +217,7 @@ if (primary) app.whenReady().then(async () => {
     if (running.manager.clipboardWatching === false) return;
     try {
       const url = clipboard.readText().trim();
-      if (url && url !== lastClipboard && /^https?:\/\//i.test(url)) {
+      if (url && url !== lastClipboard && /^(?:https?:\/\/|ftps?:\/\/|magnet:\?)/i.test(url)) {
         lastClipboard = url;
         running.setClipboardCandidate(url);
       }

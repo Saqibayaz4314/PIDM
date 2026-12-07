@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 import { runtimeResources } from './resources.js';
+import { isMagnetUrl, isTorrentUrl } from './torrent.js';
 
 const resources = runtimeResources();
 const defaultCommand = resources.extractor;
@@ -14,8 +15,15 @@ function numberOrNull(value) {
 }
 
 export function mediaMode(url, requested = 'auto') {
-  if (!['auto', 'direct', 'video'].includes(requested)) throw new Error('Mode must be auto, direct, or video');
+  if (!['auto', 'direct', 'video', 'torrent'].includes(requested)) throw new Error('Mode must be auto, direct, video, or torrent');
+  if (isMagnetUrl(url) || requested === 'torrent') return 'torrent';
+  if (/^torrent:\/\/local\//i.test(url)) return 'torrent';
   const parsed = new URL(url);
+  if (parsed.protocol === 'ftp:' || parsed.protocol === 'ftps:') {
+    if (requested === 'video') throw new Error('Video mode is only supported for HTTP and HTTPS URLs');
+    return 'direct';
+  }
+  if (requested === 'auto' && isTorrentUrl(url)) return 'torrent';
   const host = parsed.hostname.toLowerCase();
   if (host === 'youtu.be' || ((host === 'youtube.com' || host.endsWith('.youtube.com')) && /^\/(watch|shorts|live|embed)(\/|$)/.test(parsed.pathname))) return 'video';
   if ((host === 'noodlemagazine.com' || host.endsWith('.noodlemagazine.com')) && parsed.pathname.startsWith('/watch/')) return 'video';
@@ -23,8 +31,14 @@ export function mediaMode(url, requested = 'auto') {
 }
 
 export function mediaInput(url, { mediaUrl, userAgent, referer } = {}) {
+  if (isMagnetUrl(url)) {
+    return { url: url.trim(), mediaUrl: undefined, userAgent, referer };
+  }
+  if (/^torrent:\/\/local\/[a-f0-9]{64}$/i.test(url || '')) {
+    return { url: url.trim(), mediaUrl: undefined, userAgent, referer };
+  }
   const parsed = new URL(url);
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Only HTTP and HTTPS URLs are supported');
+  if (!['http:', 'https:', 'ftp:', 'ftps:'].includes(parsed.protocol)) throw new Error('Only HTTP, HTTPS, FTP, FTPS, and magnet URLs are supported');
   let source;
   if (mediaUrl) {
     source = new URL(mediaUrl);
@@ -45,7 +59,7 @@ export function mediaSource(input) {
     if (!video) throw new Error('Open a YouTube video first, then use PIDM on its watch page. The YouTube homepage and channel pages are not video links.');
   }
   const captured = !youtube && input.mediaUrl;
-  return { target: captured || input.url, referer: captured ? input.url : undefined };
+  return { target: captured || input.url, referer: input.referer || (captured ? input.url : undefined) };
 }
 
 export function videoQuality(value = 'best') {
@@ -77,6 +91,7 @@ async function runEngine(args, { signal, command = defaultCommand, commandPrefix
   signal.throwIfAborted();
   if (!existsSync(command)) throw new Error('Video support is not installed. Run npm run setup:media');
   const environment = { ...process.env };
+  if (process.versions.electron) environment.ELECTRON_RUN_AS_NODE = '1';
   const child = spawn(command, [...commandPrefix, '--ignore-config', '--no-playlist', '--encoding', 'utf-8', '--js-runtimes', `node:${process.execPath}`, ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: environment });
   const buffers = new Map();
   let lastError = '';
@@ -141,23 +156,93 @@ export function ffmpegAvailable() {
   return ffmpegValid;
 }
 
-export async function inspectMedia(url, { mediaUrl, userAgent, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
-  const input = mediaInput(url, { mediaUrl, userAgent });
+export async function discoverStreamInHtml(pageUrl, { userAgent, signal } = {}) {
+  const response = await fetch(pageUrl, {
+    redirect: 'follow',
+    signal,
+    headers: {
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Encoding': 'identity',
+      ...(userAgent ? { 'User-Agent': userAgent } : {})
+    }
+  });
+  if (!response.ok) return null;
+  const contentType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('html') && !contentType.includes('json')) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
+  const buffer = await response.arrayBuffer();
+  if (buffer.byteLength > 1536 * 1024) return null;
+  const html = Buffer.from(buffer).toString('utf8');
+  // Do not attempt to scrape CAPTCHA or bot-challenge pages.
+  if (/\b(?:cf-turnstile|g-recaptcha|h-captcha|__cf_chl_opt)\b/i.test(html)) return null;
+
+  const titleMatch = /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']|<title[^>]*>([^<]+)<\/title>/i.exec(html);
+  const title = (titleMatch?.[1] || titleMatch?.[2] || '').trim() || null;
+
+  const candidates = [];
+  const pushCandidate = raw => {
+    if (!raw) return;
+    const cleaned = raw
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/&amp;/g, '&')
+      .trim();
+    if (!cleaned || cleaned.startsWith('blob:') || cleaned.startsWith('data:')) return;
+    try {
+      const resolved = new URL(cleaned, pageUrl);
+      if (!['http:', 'https:'].includes(resolved.protocol)) return;
+      candidates.push(resolved.href);
+    } catch {}
+  };
+
+  for (const m of html.matchAll(/<meta[^>]+property=["']og:video(?::url|:secure_url)?["'][^>]+content=["']([^"']+)["']/gi)) pushCandidate(m[1]);
+  for (const m of html.matchAll(/<(?:video|source)[^>]+src=["']([^"']+)["']/gi)) pushCandidate(m[1]);
+  for (const m of html.matchAll(/["'](?:contentUrl|file|hls|streamUrl|videoUrl|mp4Url|src)["']\s*:\s*["'](https?:[^"']+|\/[^"']+\.(?:m3u8|mpd|mp4|webm)[^"']*)["']/gi)) pushCandidate(m[1]);
+  for (const m of html.matchAll(/(https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|m4v)(?:[^"'\s<>\\]*)?)/gi)) pushCandidate(m[1]);
+
+  if (!candidates.length) return null;
+  const manifest = candidates.find(u => /\.(?:m3u8|mpd)(?:$|[?#])/i.test(u));
+  return { mediaUrl: manifest || candidates[0], title };
+}
+
+export async function inspectMedia(url, { mediaUrl, userAgent, referer, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
+  const input = mediaInput(url, { mediaUrl, userAgent, referer });
   const source = mediaSource(input);
-  let info;
-  let formats;
-  await runEngine([
-    '--skip-download', '--simulate', '--socket-timeout', '15', '--retries', '1', '--extractor-retries', '1',
-    '--print', 'PD_INFO:%(.{id,title})j',
-    '--print', 'PD_FORMATS:%(formats.:.{height,vcodec,acodec,has_drm})j',
-    ...browserHeaders({ referer: source.referer, userAgent: input.userAgent }),
-    source.target
-  ], { signal, command, commandPrefix, onLine: line => {
-    if (line.startsWith('PD_INFO:')) info = JSON.parse(line.slice('PD_INFO:'.length));
-    if (line.startsWith('PD_FORMATS:')) formats = JSON.parse(line.slice('PD_FORMATS:'.length));
-  } });
-  if (!info || typeof info.title !== 'string') throw new Error('Video engine did not report video details');
-  return { title: info.title, qualities: qualityChoices(formats), mergingAvailable: ffmpegAvailable() };
+  const runInspect = async (targetUrl, ref) => {
+    let info;
+    let formats;
+    await runEngine([
+      '--skip-download', '--simulate', '--socket-timeout', '15', '--retries', '1', '--extractor-retries', '1',
+      '--print', 'PD_INFO:%(.{id,title})j',
+      '--print', 'PD_FORMATS:%(formats.:.{height,vcodec,acodec,has_drm})j',
+      ...browserHeaders({ referer: ref, userAgent: input.userAgent }),
+      targetUrl
+    ], { signal, command, commandPrefix, onLine: line => {
+      if (line.startsWith('PD_INFO:')) info = JSON.parse(line.slice('PD_INFO:'.length));
+      if (line.startsWith('PD_FORMATS:')) formats = JSON.parse(line.slice('PD_FORMATS:'.length));
+    } });
+    if (!info || typeof info.title !== 'string') throw new Error('Video engine did not report video details');
+    return { title: info.title, qualities: qualityChoices(formats), mergingAvailable: ffmpegAvailable() };
+  };
+
+  try {
+    return await runInspect(source.target, source.referer);
+  } catch (error) {
+    if (!input.mediaUrl && !command && /Unsupported URL/i.test(error.message) && /^https?:/i.test(input.url)) {
+      const discovered = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, signal }).catch(() => null);
+      if (discovered?.mediaUrl) {
+        const result = await runInspect(discovered.mediaUrl, input.url);
+        return {
+          ...result,
+          title: discovered.title || result.title,
+          resolvedMediaUrl: discovered.mediaUrl
+        };
+      }
+    }
+    throw error;
+  }
 }
 
 export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, userAgent, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {

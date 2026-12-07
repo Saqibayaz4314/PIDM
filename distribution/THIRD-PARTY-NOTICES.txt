@@ -27,6 +27,11 @@ included under resources/bin/ffmpeg-9.0.2-essentials_build/.
 Bundled codec and library details are listed in the build README and at:
 https://www.gyan.dev/ffmpeg/builds/#libraries
 
+aria2 1.37.0
+https://github.com/aria2/aria2/releases/tag/release-1.37.0
+Distributed under GPLv2+ (with OpenSSL exception). COPYING, LICENSE.OpenSSL
+and AUTHORS are included under resources/bin/aria2-1.37.0-win-64bit-build1/.
+
 Public redistribution of GPL-covered binaries requires the corresponding
 source and other materials specified by their licenses. Upstream links in
 this notice do not constitute a prepared corresponding-source distribution.

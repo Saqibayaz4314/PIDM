@@ -12,6 +12,7 @@
     "start:browser": "node src/server.js",
     "setup:media": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-media.ps1",
     "setup:ffmpeg": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1",
+    "setup:aria2": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-aria2.ps1",
     "test": "node --test",
     "lint": "eslint src/ web/ extension/ scripts/ --ext .js,.cjs,.mjs",
     "pack:dir": "node scripts/prepare-release.cjs && electron-builder --config electron-builder.json --win --x64 --dir --publish never",

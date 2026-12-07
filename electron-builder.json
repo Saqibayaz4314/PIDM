@@ -30,6 +30,16 @@
       ]
     },
     {
+      "from": "bin/aria2-1.37.0-win-64bit-build1",
+      "to": "bin/aria2-1.37.0-win-64bit-build1",
+      "filter": [
+        "COPYING",
+        "LICENSE.OpenSSL",
+        "AUTHORS",
+        "aria2c.exe"
+      ]
+    },
+    {
       "from": "extension",
       "to": "browser-extension",
       "filter": [

@@ -528,3 +528,139 @@ test('ordinary non-downloadable links do not trigger the download bar or button'
   assert.equal(bar.style.display, 'flex');
   assert.match(bar.querySelector('#pidm-bar-title').textContent, /archive\.zip/);
 });
+
+test('blob video captures resource m3u8 stream and failed quality inspection still offers Best available download', async () => {
+  const script = await readFile(new URL('../extension/content.js', import.meta.url), 'utf8');
+  const sent = [];
+  const sandbox = contentContext(async message => {
+    sent.push(message);
+    if (message.type === 'video-formats') return { ok: false, error: 'Unsupported URL' };
+    if (message.type === 'download-url') return { ok: true, id: 'job-fallback' };
+    if (message.type === 'job-status') return { ok: true, job: { id: 'job-fallback', status: 'queued', received: 0, total: null, name: 'Player' } };
+    return { ok: true };
+  }, []);
+  sandbox.context.performance = {
+    getEntriesByType: () => [
+      { name: 'https://cdn.example.test/seg-001.ts' },
+      { name: 'https://cdn.example.test/master.m3u8?token=abc' }
+    ]
+  };
+  runInNewContext(script, sandbox.context);
+  const button = sandbox.created[2];
+  const overlay = sandbox.created[5];
+  const blobVideo = new sandbox.context.HTMLMediaElement('blob:https://player.example.test/1234');
+  sandbox.listeners.get('document:pointerover')({ target: blobVideo });
+  await button.listeners.click[0]({ preventDefault() {}, stopPropagation() {} });
+  await flush();
+
+  const formats = sent.find(m => m.type === 'video-formats');
+  assert.ok(formats);
+  assert.equal(formats.mediaUrl, 'https://cdn.example.test/master.m3u8?token=abc');
+
+  const bodyEl = overlay.querySelector('.pidm-body');
+  const actions = bodyEl.children[2];
+  const bestBtn = actions.children.find(c => c.textContent === 'Download (Best available)');
+  assert.ok(bestBtn, 'Fallback Best available button must be rendered when quality inspection fails');
+  await bestBtn.listeners.click[0]();
+  await flush();
+
+  const dl = sent.find(m => m.type === 'download-url');
+  assert.ok(dl);
+  assert.equal(dl.mediaUrl, 'https://cdn.example.test/master.m3u8?token=abc');
+  assert.equal(dl.quality, 'best');
+});
+
+test('background webRequest sniffer captures extensionless HLS/video streams per tab and feeds video-formats', async () => {
+  const calls = [];
+  let messageListener;
+  let beforeSendListener;
+  let headersListener;
+  const script = (await readFile(new URL('../extension/background.js', import.meta.url), 'utf8'))
+    .replace("import { api } from './connection.js';", '');
+  const context = {
+    URL,
+    Date,
+    Set,
+    Map,
+    console,
+    api: async (path, body) => {
+      calls.push([path, body]);
+      if (path === 'media/formats') return { title: 'Sniffed Stream', qualities: [{ value: 'best', label: 'Best' }, { value: 720, label: '720p' }], mergingAvailable: true };
+      return { ok: true };
+    },
+    chrome: {
+      runtime: {
+        onInstalled: { addListener() {} },
+        onMessage: { addListener(fn) { messageListener = fn; } },
+        openOptionsPage() {}
+      },
+      contextMenus: { create() {}, removeAll(cb) { cb?.(); }, onClicked: { addListener() {} } },
+      action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {}, onClicked: { addListener() {} } },
+      storage: { local: { get: async d => d } },
+      tabs: { create: async () => {}, onRemoved: { addListener() {} } },
+      webRequest: {
+        onBeforeSendHeaders: { addListener(fn) { beforeSendListener = fn; } },
+        onHeadersReceived: { addListener(fn) { headersListener = fn; } }
+      }
+    }
+  };
+  runInNewContext(script, context);
+
+  beforeSendListener({
+    requestId: 'req-1',
+    tabId: 42,
+    requestHeaders: [{ name: 'Referer', value: 'https://play.playkrx18.site/play/abc' }]
+  });
+  headersListener({
+    requestId: 'req-1',
+    tabId: 42,
+    statusCode: 200,
+    url: 'https://edge.cdn.test/stream?id=999',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }]
+  });
+  // Master playlist (small) should outrank larger variant playlist, and small fMP4/ad chunks are filtered out.
+  headersListener({
+    requestId: 'req-2',
+    tabId: 42,
+    statusCode: 200,
+    url: 'https://surrit.com/abc/video.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }, { name: 'Content-Length', value: '73000' }]
+  });
+  headersListener({
+    requestId: 'req-3',
+    tabId: 42,
+    statusCode: 200,
+    url: 'https://surrit.com/abc/playlist.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }, { name: 'Content-Length', value: '569' }]
+  });
+  headersListener({
+    requestId: 'req-4',
+    tabId: 42,
+    statusCode: 200,
+    url: 'https://surrit.com/abc/217882034_240p_h264_654_seg.mp4',
+    responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }, { name: 'Content-Length', value: '144600' }]
+  });
+  headersListener({
+    requestId: 'req-5',
+    tabId: 42,
+    statusCode: 200,
+    url: 'https://ads.example.test/9552-0-300x250.medium.mp4',
+    responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }, { name: 'Content-Length', value: '387600' }]
+  });
+
+  const tabMedia = await new Promise(resolve => messageListener({ type: 'get-tab-media' }, { tab: { id: 42 } }, resolve));
+  assert.equal(tabMedia.ok, true);
+  assert.equal(tabMedia.streams.length, 3);
+  assert.equal(tabMedia.streams[0].url, 'https://surrit.com/abc/playlist.m3u8');
+
+  const formats = await new Promise(resolve => messageListener({
+    type: 'video-formats',
+    url: 'https://play.playkrx18.site/play/abc',
+    mediaUrl: 'https://surrit.com/abc/video.m3u8',
+    userAgent: 'FixtureUA'
+  }, { tab: { id: 42 } }, resolve));
+  assert.equal(formats.ok, true);
+  assert.equal(calls[0][0], 'media/formats');
+  assert.equal(calls[0][1].mediaUrl, 'https://surrit.com/abc/playlist.m3u8');
+  assert.equal(calls[0][1].referer, undefined);
+});
