@@ -464,22 +464,66 @@ function openConfirm({ name, url, size }) {
   );
 }
 
+function collectEmbedIframes() {
+  try {
+    const frames = [...(document.querySelectorAll?.('iframe') || [])];
+    const candidates = [];
+    const seen = new Set();
+    for (const frame of frames) {
+      const raw = frame.src || frame.getAttribute?.('src') || frame.getAttribute?.('data-src') || '';
+      if (!raw || /^(?:about:|javascript:|data:)/i.test(raw)) continue;
+      let resolved;
+      try { resolved = new URL(raw, document.baseURI); } catch { continue; }
+      if (!['http:', 'https:'].includes(resolved.protocol)) continue;
+      const lower = resolved.href.toLowerCase();
+      if (/(?:doubleclick|googlesyndication|googletagmanager|googleadservices|recaptcha|hcaptcha|turnstile|facebook\.com\/plugins|platform\.twitter|analytics)/i.test(lower)) continue;
+      if (seen.has(resolved.href)) continue;
+      seen.add(resolved.href);
+      let score = 0;
+      if (/\/(?:e|embed|player|play|v)\//i.test(resolved.pathname) || /(?:player|embed|stream|voe|dood|lulu|sb|vid|filemoon|wish|jk)/i.test(resolved.hostname)) score += 3;
+      const rect = frame.getBoundingClientRect?.();
+      if (rect && rect.width >= 200 && rect.height >= 120) score += 2;
+      candidates.push({ url: resolved.href, score });
+    }
+    return candidates.sort((a, b) => b.score - a.score).map(c => c.url);
+  } catch {
+    return [];
+  }
+}
+
+function cleanVideoFilename(title, fallbackExt = 'mp4') {
+  const base = String(title || 'video')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120) || 'video';
+  return /\.[a-z0-9]{2,5}$/i.test(base) ? base : `${base}.${fallbackExt}`;
+}
+
 function createStreamField(detectedStreams, activeMediaUrl, pageUrl) {
   const streamField = el('div', 'pidm-field');
   const streamSelect = createSelect(detectedStreams.map(s => ({
     value: s.url,
-    label: `${s.label}${s.size ? ' (' + formatBytes(s.size) + ')' : ''} — ${decodeName(s.url)}`
+    label: `${s.label}${s.size ? ' (' + formatBytes(s.size) + ')' : ''}${s.host ? ' [' + s.host + ']' : ''} — ${decodeName(s.url)}`
   })), true);
   streamSelect.value = activeMediaUrl || detectedStreams[0].url;
   streamSelect.addEventListener('change', () => {
     const chosen = detectedStreams.find(s => s.url === streamSelect.value);
-    void openDialog(pageUrl, chosen?.url || streamSelect.value, chosen?.referer || null, true);
+    void openDialog(
+      pageUrl,
+      chosen?.url || streamSelect.value,
+      chosen?.referer || null,
+      true,
+      chosen?.origin || null,
+      chosen?.kind || null,
+      chosen?.ext || null
+    );
   });
   streamField.append(el('label', '', 'Detected stream:'), streamSelect);
   return streamField;
 }
 
-async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = false) {
+async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = false, streamOrigin = null, streamKind = null, streamExt = null) {
   const token = ++dialogToken;
   setTitle('PIDM — Download video');
   showDialog();
@@ -496,10 +540,21 @@ async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = 
 
   let activeMediaUrl = mediaUrl || null;
   let activeReferer = streamReferer || null;
+  let activeOrigin = streamOrigin || null;
+  let activeKind = streamKind || null;
+  let activeExt = streamExt || null;
 
   let result;
   try {
-    result = await chrome.runtime.sendMessage({ type: 'video-formats', url, mediaUrl: activeMediaUrl, referer: activeReferer || undefined, explicitStream: explicitStream || undefined, userAgent: navigator.userAgent });
+    result = await chrome.runtime.sendMessage({
+      type: 'video-formats',
+      url,
+      mediaUrl: activeMediaUrl,
+      referer: activeReferer || undefined,
+      origin: activeOrigin || undefined,
+      explicitStream: explicitStream || undefined,
+      userAgent: navigator.userAgent
+    });
   } catch (error) {
     if (token !== dialogToken) return;
     const actions = actionRow().actions;
@@ -515,30 +570,45 @@ async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = 
   const detectedStreams = Array.isArray(result?.streams) ? result.streams : [];
   if (result?.resolvedMediaUrl) activeMediaUrl = result.resolvedMediaUrl;
   if (result?.resolvedReferer) activeReferer = result.resolvedReferer;
+  if (result?.resolvedOrigin) activeOrigin = result.resolvedOrigin;
+  const matchedStream = detectedStreams.find(s => s.url === activeMediaUrl) || (detectedStreams.length === 1 ? detectedStreams[0] : null);
+  if (matchedStream) {
+    activeKind = activeKind || matchedStream.kind || null;
+    activeExt = activeExt || matchedStream.ext || null;
+    activeOrigin = activeOrigin || matchedStream.origin || null;
+    activeReferer = activeReferer || matchedStream.referer || null;
+  }
+
+  const isDirectVideoFile = Boolean(
+    activeMediaUrl && (
+      activeKind === 'video' ||
+      /\.(?:mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.test(activeMediaUrl)
+    )
+  );
 
   if (!result?.ok) {
     const actions = actionRow().actions;
-    const directStream = activeMediaUrl && /\.(?:mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.test(activeMediaUrl);
-    const best = el('button', 'pidm-btn primary', directStream ? 'Download video file' : 'Download (Best available)');
+    const best = el('button', 'pidm-btn primary', isDirectVideoFile ? 'Download video file' : 'Download (Best available)');
     best.type = 'button';
     best.addEventListener('click', () => {
       best.disabled = true;
       void startDownload({
-        url: directStream ? activeMediaUrl : url,
-        mediaUrl: directStream ? undefined : activeMediaUrl,
+        url: isDirectVideoFile ? activeMediaUrl : url,
+        mediaUrl: isDirectVideoFile ? undefined : activeMediaUrl,
         referer: activeReferer || url,
-        name: document.title || 'video',
-        mode: directStream ? 'auto' : (activeMediaUrl ? 'video' : 'video'),
+        origin: activeOrigin || undefined,
+        name: isDirectVideoFile ? cleanVideoFilename(document.title, activeExt || 'mp4') : (document.title || 'video'),
+        mode: isDirectVideoFile ? 'auto' : 'video',
         quality: 'best',
-        segments: 4
+        segments: isDirectVideoFile ? 8 : 4
       });
     });
     const retry = el('button', 'pidm-btn', 'Retry');
     retry.type = 'button';
-    retry.addEventListener('click', () => { void openDialog(url, activeMediaUrl, activeReferer); });
+    retry.addEventListener('click', () => { void openDialog(url, activeMediaUrl, activeReferer, explicitStream, activeOrigin, activeKind, activeExt); });
     actions.prepend(best, retry);
     const extraFields = [];
-    if (detectedStreams.length > 1) {
+    if (detectedStreams.length >= 1) {
       const wrap = el('div', 'pidm-fields');
       wrap.append(createStreamField(detectedStreams, activeMediaUrl, url));
       extraFields.push(wrap);
@@ -573,13 +643,16 @@ async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = 
   start.type = 'button';
   start.addEventListener('click', () => {
     start.disabled = true;
+    const pickedBest = qualitySelect.value === 'best';
+    const directMode = isDirectVideoFile && pickedBest;
     void startDownload({
-      url,
-      mediaUrl: activeMediaUrl,
+      url: directMode ? activeMediaUrl : url,
+      mediaUrl: directMode ? undefined : activeMediaUrl,
       referer: activeReferer || undefined,
-      name: result.title,
-      mode: 'video',
-      quality: qualitySelect.value === 'best' ? 'best' : Number(qualitySelect.value),
+      origin: activeOrigin || undefined,
+      name: directMode ? cleanVideoFilename(result.title || document.title, activeExt || 'mp4') : result.title,
+      mode: directMode ? 'auto' : 'video',
+      quality: pickedBest ? 'best' : Number(qualitySelect.value),
       segments: Number(connectionSelect.value)
     });
   });
@@ -730,7 +803,8 @@ function looksLikeVideoPage() {
     if (host === 'noodlemagazine.com' || host.endsWith('.noodlemagazine.com')) return page.pathname.startsWith('/watch/');
   } catch {}
   const video = document.querySelector('video');
-  return Boolean(video && video.currentSrc && !directFileUrl(video.currentSrc));
+  if (video && video.currentSrc && !directFileUrl(video.currentSrc)) return true;
+  return collectEmbedIframes().length > 0;
 }
 
 function showGrabber() {
@@ -747,20 +821,59 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && overlay.style.display !== 'none') hideDialog();
 });
 
-chrome.runtime.onMessage.addListener(message => {
+async function handleRuntimeMessage(message) {
   if (window !== window.top) return;
-  if (message?.type === 'open-video-dialog' && message.url) void openDialog(message.url, captureStreamFromResources());
+  if (message?.type === 'open-video-dialog' && message.url) {
+    await openDialog(
+      message.url,
+      message.mediaUrl || captureStreamFromResources(),
+      message.referer || null,
+      Boolean(message.explicitStream),
+      message.origin || null
+    );
+    return;
+  }
   if (message?.type === 'pidm-open') {
-    if (looksLikeVideoPage()) void openDialog(message.url || location.href, captureStreamFromResources());
-    else void showGrabber();
+    let streams = [];
+    try {
+      const resp = await chrome.runtime.sendMessage({ type: 'get-tab-media' });
+      if (Array.isArray(resp?.streams)) streams = resp.streams;
+    } catch {}
+    const topStream = streams[0] || null;
+    if (topStream) {
+      await openDialog(
+        message.url || location.href,
+        topStream.url,
+        topStream.referer || null,
+        false,
+        topStream.origin || null,
+        topStream.kind || null,
+        topStream.ext || null
+      );
+      return;
+    }
+    const video = document.querySelector('video');
+    const hasTopVideo = Boolean(video && video.currentSrc && !directFileUrl(video.currentSrc));
+    const embedUrls = !hasTopVideo ? collectEmbedIframes() : [];
+    if (looksLikeVideoPage()) {
+      const targetUrl = embedUrls[0] || message.url || location.href;
+      const ref = embedUrls[0] ? location.href : null;
+      await openDialog(targetUrl, captureStreamFromResources(), ref, false, embedUrls[0] ? (location.origin || null) : null);
+    } else {
+      showGrabber();
+    }
+    return;
   }
   if (message?.type === 'pidm-confirm-download' && message.url) {
-    void openConfirm({ name: message.name || decodeName(message.url), url: message.url, size: message.size });
+    openConfirm({ name: message.name || decodeName(message.url), url: message.url, size: message.size });
+    return;
   }
   if (message?.type === 'pidm-grab-all') {
-    void showGrabber();
+    showGrabber();
   }
-});
+}
+
+chrome.runtime.onMessage.addListener(message => handleRuntimeMessage(message));
 
 barDismiss.addEventListener('click', () => {
   bar.style.display = 'none';

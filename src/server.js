@@ -183,7 +183,7 @@ async function crawlSite(startUrl, depth, wanted) {
 }
 
 export async function startServer({ root, dataDir, host = '127.0.0.1', listenPort = port, onChange, onOpenExtension, onOpenManager, onReveal, onOpenFile, onAutoShutdown, onLaunchAtLogin, allowPrivateUrls = false } = {}) {
-  const manager = new DownloadManager(root, onChange, { dataDir, onAutoShutdown, allowPrivateUrls });
+  const manager = new DownloadManager(root, onChange, { dataDir, onAutoShutdown, allowPrivateUrls, isUrlAllowed: candidate => isAllowedUrl(candidate, allowPrivateUrls) });
   const inspections = new Map();
   let clipboardCandidate = null;
   await manager.init();
@@ -231,13 +231,13 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           return send(response, 200, { ok: true, url: `http://${host}:${server.address().port}/` });
         }
         if (request.method === 'POST' && pathname === '/api/media/formats') {
-          const { url, mediaUrl, userAgent, referer } = await readBody(request);
-          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (referer && !(await isAllowedUrl(referer, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
+          const { url, mediaUrl, userAgent, referer, origin } = await readBody(request);
+          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (referer && !(await isAllowedUrl(referer, allowPrivateUrls))) || (origin && !(await isAllowedUrl(origin, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
           const controller = new AbortController();
           const cancel = () => controller.abort();
           const timeout = setTimeout(cancel, 45000);
           response.once('close', cancel);
-          const inspecting = inspectMedia(url, { mediaUrl, userAgent, referer, signal: controller.signal });
+          const inspecting = inspectMedia(url, { mediaUrl, userAgent, referer, origin, isUrlAllowed: candidate => isAllowedUrl(candidate, allowPrivateUrls), signal: controller.signal });
           inspections.set(controller, inspecting);
           try {
             const formats = await inspecting;
@@ -308,7 +308,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           return send(response, 200, { queues: manager.queues });
         }
         if (request.method === 'POST' && pathname === '/api/jobs/batch') {
-          const { items, segments, mode, userAgent, referer } = await readBody(request);
+          const { items, segments, mode, userAgent, referer, origin } = await readBody(request);
           if (!Array.isArray(items) || items.length < 1 || items.length > 200) throw invalid('Batch must contain 1-200 items');
           for (const item of items) {
             if (!item || typeof item.url !== 'string') throw invalid('Each batch item needs a URL');
@@ -318,7 +318,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           }
           const ids = [];
           for (const item of items) {
-            ids.push(await manager.add(item.url, item.name, item.segments ?? segments, item.mode ?? mode ?? 'auto', { mediaUrl: item.mediaUrl, userAgent: item.userAgent ?? userAgent, quality: item.quality, referer: item.referer ?? referer, checksum: item.checksum, category: item.category, queue: item.queue, paused: item.paused }));
+            ids.push(await manager.add(item.url, item.name, item.segments ?? segments, item.mode ?? mode ?? 'auto', { mediaUrl: item.mediaUrl, userAgent: item.userAgent ?? userAgent, quality: item.quality, referer: item.referer ?? referer, origin: item.origin ?? origin, checksum: item.checksum, category: item.category, queue: item.queue, paused: item.paused }));
           }
           return send(response, 201, { ids });
         }
@@ -342,11 +342,11 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           return send(response, 200, { ok: true });
         }
         if (request.method === 'POST' && pathname === '/api/jobs') {
-          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, checksum, queue, priority, startAt, paused, category, selectFile } = await readBody(request);
-          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
+          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, origin, checksum, queue, priority, startAt, paused, category, selectFile } = await readBody(request);
+          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (origin && !(await isAllowedUrl(origin, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
           let id;
           try {
-            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, checksum, queue, priority, startAt, paused, category, selectFile }, Boolean(usePython));
+            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, origin, checksum, queue, priority, startAt, paused, category, selectFile }, Boolean(usePython));
           } catch (err) {
             if (err.statusCode) throw err;
             throw invalid(err.message);

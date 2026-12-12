@@ -46,6 +46,14 @@
     </div>
   </div>
 
+  <section class="popup-section" id="page-media-section" hidden>
+    <div class="popup-section-head">
+      <span>DETECTED PAGE MEDIA</span>
+      <span class="popup-total-count" id="media-count">0 streams</span>
+    </div>
+    <div class="popup-jobs popup-media-list" id="popup-media"></div>
+  </section>
+
   <section class="popup-section">
     <div class="popup-section-head">
       <span>RECENT DOWNLOADS</span>
@@ -60,8 +68,11 @@
   </section>
 
   <footer class="popup-footer">
-    <button type="button" class="button primary small" id="btn-open-manager">
-      <svg class="icon"><use href="icons.svg#browser"/></svg><span>Open Manager</span>
+    <button type="button" class="button primary small" id="btn-scan-page" title="Detect video or grab files from this tab">
+      <svg class="icon"><use href="icons.svg#film"/></svg><span>Page Media</span>
+    </button>
+    <button type="button" class="button secondary small" id="btn-open-manager">
+      <svg class="icon"><use href="icons.svg#browser"/></svg><span>Manager</span>
     </button>
     <button type="button" class="button secondary small" id="btn-reconnect" hidden>
       <svg class="icon"><use href="icons.svg#refresh"/></svg><span>Reconnect</span>

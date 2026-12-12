@@ -167,6 +167,32 @@ body.popup-body {
   background: var(--bg);
 }
 
+#page-media-section {
+  flex: 0 0 auto;
+  max-height: 170px;
+  border-bottom: 1px solid var(--line);
+}
+
+.popup-media-list {
+  padding-bottom: 8px;
+}
+
+.popup-media-dl {
+  width: auto;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.popup-media-dl:hover {
+  background: var(--accent);
+  color: #ffffff;
+  filter: brightness(0.92);
+}
+
 .popup-section-head {
   display: flex;
   align-items: center;

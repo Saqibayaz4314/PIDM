@@ -36,25 +36,48 @@ async function markBadge(ok) {
 const interceptedIds = new Set();
 const recentlySent = new Map();
 const tabMedia = new Map();
-const requestReferers = new Map();
+const requestMeta = new Map();
 
-function classifyMediaStream(url, contentType = '', size = null) {
+function safeOrigin(raw) {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseTotalSize(headers, statusCode) {
+  const rangeRaw = headers.find(h => h.name.toLowerCase() === 'content-range')?.value || '';
+  const rangeMatch = /^bytes\s+(?:\d+-\d+|\*)\/(\d+)\b/i.exec(rangeRaw.trim());
+  if (rangeMatch) return Number(rangeMatch[1]);
+  // A 206 Partial Content response without a valid total in Content-Range has unknown full size; do not mistake its chunk length for the full file.
+  if (statusCode === 206) return null;
+  const lenRaw = headers.find(h => h.name.toLowerCase() === 'content-length')?.value;
+  return lenRaw && /^\d+$/.test(lenRaw.trim()) ? Number(lenRaw.trim()) : null;
+}
+
+function classifyMediaStream(url, contentType = '', size = null, resourceType = '') {
   const ct = String(contentType || '').split(';')[0].trim().toLowerCase();
   if (!/^https?:\/\//i.test(url || '') || url.startsWith('http://127.0.0.1:17341')) return null;
   let pathname = '';
   try { pathname = new URL(url).pathname.toLowerCase(); } catch { return null; }
-  // Ignore HLS/DASH segment chunks (.ts, .m4s, fMP4 segment files) and small ad previews.
-  if (/\.(?:ts|m4s|aac|vtt|srt)$/i.test(pathname)) return null;
-  if (/(?:^|\/)(?:seg|chunk|frag)[_-]?\d+|_h264_\d+_|(?:^|[._-])\d{2,4}x\d{2,4}(?:[._-]|$)/i.test(pathname)) return null;
+  // Ignore HLS/DASH segment chunks (.ts, .m4s, init segments, subtitles) and small ad previews.
+  if (/\.(?:ts|m4s|aac|vtt|srt|ttml|key)$/i.test(pathname)) return null;
+  if (/(?:^|\/)(?:seg|chunk|frag)[_-]?\d+|(?:^|\/)init(?:[_-]?\d+)?\.(?:mp4|m4s)$|_h264_\d+_|(?:^|[._-])\d{2,4}x\d{2,4}(?:[._-]|$)/i.test(pathname)) return null;
   if (/mpegurl/i.test(ct) || /\.(?:m3u8)(?:$|[?#])/i.test(url)) {
-    const isMaster = /(?:^|\/)(?:playlist|master|index|manifest)\.m3u8$/i.test(pathname) || (size !== null && size > 0 && size < 4096);
-    return { kind: 'hls', priority: isMaster ? 4 : 3, label: isMaster ? 'HLS master (.m3u8)' : 'HLS stream (.m3u8)' };
+    const isMaster = /(?:^|\/)(?:playlist|master|index|manifest)[^/]*\.m3u8$/i.test(pathname) || (size !== null && size > 0 && size < 4096);
+    return { kind: 'hls', priority: isMaster ? 4 : 3, label: isMaster ? 'HLS master (.m3u8)' : 'HLS stream (.m3u8)', ext: 'mp4' };
   }
-  if (ct === 'application/dash+xml' || /\.(?:mpd)(?:$|[?#])/i.test(url)) return { kind: 'dash', priority: 4, label: 'DASH stream (.mpd)' };
-  if (/^video\//i.test(ct) || /\.(?:mp4|webm|m4v|mov|mkv|flv)$/i.test(pathname)) {
+  if (ct === 'application/dash+xml' || /\.(?:mpd)(?:$|[?#])/i.test(url)) return { kind: 'dash', priority: 4, label: 'DASH stream (.mpd)', ext: 'mp4' };
+  const isVideoMime = /^video\//i.test(ct) || (resourceType === 'media' && ct === 'application/octet-stream');
+  const fileMatch = /\.(mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.exec(pathname);
+  if (isVideoMime || fileMatch) {
     if (size !== null && size > 0 && size < 500 * 1024) return null;
-    const ext = /\.(mp4|webm|m4v|mov|mkv|flv)$/i.exec(pathname)?.[1]?.toUpperCase() || ct.split('/')[1]?.toUpperCase() || 'VIDEO';
-    return { kind: 'video', priority: 2, label: `${ext} video` };
+    const extLower = (fileMatch?.[1] || (ct.startsWith('video/') ? ct.split('/')[1].replace(/^x-/, '').replace('quicktime', 'mov').replace('matroska', 'mkv') : 'mp4')).toLowerCase();
+    const extLabel = extLower.toUpperCase() || 'VIDEO';
+    return { kind: 'video', priority: 2, label: `${extLabel} video`, ext: extLower || 'mp4' };
   }
   return null;
 }
@@ -64,7 +87,13 @@ function recordTabMedia(tabId, entry) {
   const list = tabMedia.get(tabId) || [];
   const existing = list.findIndex(item => item.url === entry.url);
   if (existing !== -1) {
-    list[existing] = { ...list[existing], ...entry };
+    list[existing] = {
+      ...list[existing],
+      ...entry,
+      size: entry.size ?? list[existing].size ?? null,
+      referer: entry.referer || list[existing].referer,
+      origin: entry.origin || list[existing].origin
+    };
   } else {
     list.push(entry);
     if (list.length > 30) list.shift();
@@ -78,17 +107,27 @@ function getTabMedia(tabId) {
 }
 
 if (chrome.webRequest?.onBeforeSendHeaders) {
-  chrome.webRequest.onBeforeSendHeaders.addListener(
-    details => {
-      const ref = details.requestHeaders?.find(h => h.name.toLowerCase() === 'referer')?.value;
-      if (ref) {
-        requestReferers.set(details.requestId, ref);
-        if (requestReferers.size > 500) requestReferers.delete(requestReferers.keys().next().value);
-      }
-    },
-    { urls: ['http://*/*', 'https://*/*'] },
-    ['requestHeaders']
-  );
+  const onBeforeSend = details => {
+    const referer = details.requestHeaders?.find(h => h.name.toLowerCase() === 'referer')?.value;
+    const origin = details.requestHeaders?.find(h => h.name.toLowerCase() === 'origin')?.value;
+    if (referer || origin) {
+      requestMeta.set(details.requestId, { referer, origin });
+      if (requestMeta.size > 500) requestMeta.delete(requestMeta.keys().next().value);
+    }
+  };
+  try {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+      onBeforeSend,
+      { urls: ['http://*/*', 'https://*/*'] },
+      ['requestHeaders', 'extraHeaders']
+    );
+  } catch {
+    chrome.webRequest.onBeforeSendHeaders.addListener(
+      onBeforeSend,
+      { urls: ['http://*/*', 'https://*/*'] },
+      ['requestHeaders']
+    );
+  }
 }
 
 if (chrome.webRequest?.onHeadersReceived) {
@@ -97,19 +136,26 @@ if (chrome.webRequest?.onHeadersReceived) {
       if (details.tabId < 0 || details.statusCode < 200 || details.statusCode >= 400) return;
       const headers = details.responseHeaders || [];
       const ct = headers.find(h => h.name.toLowerCase() === 'content-type')?.value || '';
-      const lenRaw = headers.find(h => h.name.toLowerCase() === 'content-length')?.value;
-      const size = lenRaw && /^\d+$/.test(lenRaw.trim()) ? Number(lenRaw.trim()) : null;
-      const kind = classifyMediaStream(details.url, ct, size);
+      const size = parseTotalSize(headers, details.statusCode);
+      const kind = classifyMediaStream(details.url, ct, size, details.type);
       if (!kind) return;
-      const referer = requestReferers.get(details.requestId) || details.documentUrl || details.initiator || undefined;
-      requestReferers.delete(details.requestId);
+      const meta = requestMeta.get(details.requestId);
+      requestMeta.delete(details.requestId);
+      const referer = meta?.referer || details.documentUrl || details.initiator || undefined;
+      const origin = safeOrigin(meta?.origin || details.initiator || details.documentUrl || referer);
+      let host = '';
+      try { host = new URL(details.url).hostname; } catch {}
       recordTabMedia(details.tabId, {
         url: details.url,
         kind: kind.kind,
+        ext: kind.ext,
         priority: kind.priority,
         label: kind.label,
+        host,
         size,
         referer,
+        origin,
+        frameId: details.frameId,
         at: Date.now()
       });
     },
@@ -159,14 +205,14 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
     if (effectiveMode === 'video') {
       const { id } = await api('jobs', {
         url: cleanUrl, mode: effectiveMode, segments: browserMedia.segments ?? 4, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
-        referer: browserMedia.referer, quality: browserMedia.quality ?? 'best', usePython: false,
+        referer: browserMedia.referer, origin: browserMedia.origin, name: browserMedia.name, quality: browserMedia.quality ?? 'best', usePython: false,
       });
       await markBadge(true);
       return { ok: true, id };
     }
     const { id } = await api('jobs', {
       url: cleanUrl, mode: effectiveMode, segments: browserMedia.segments ?? 8, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
-      referer: browserMedia.referer, name: browserMedia.name, paused: browserMedia.paused, queue: browserMedia.queue
+      referer: browserMedia.referer, origin: browserMedia.origin, name: browserMedia.name, paused: browserMedia.paused, queue: browserMedia.queue
     });
     await markBadge(true);
     return { ok: true, id };
@@ -292,8 +338,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'get-tab-media') {
-    sendResponse({ ok: true, streams: getTabMedia(sender.tab?.id) });
+    const targetTabId = Number.isInteger(message.tabId) ? message.tabId : sender.tab?.id;
+    sendResponse({ ok: true, streams: getTabMedia(targetTabId) });
     return;
+  }
+  if (message.type === 'open-tab-video') {
+    const targetTabId = Number.isInteger(message.tabId) ? message.tabId : sender.tab?.id;
+    if (!Number.isInteger(targetTabId)) {
+      sendResponse({ ok: false, error: 'No active tab' });
+      return;
+    }
+    void sendContentMessage(targetTabId, {
+      type: 'open-video-dialog',
+      url: message.url,
+      mediaUrl: message.mediaUrl,
+      referer: message.referer,
+      origin: message.origin,
+      explicitStream: message.explicitStream
+    }).then(() => sendResponse({ ok: true })).catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  if (message.type === 'trigger-tab-open') {
+    const targetTabId = Number.isInteger(message.tabId) ? message.tabId : sender.tab?.id;
+    if (!Number.isInteger(targetTabId)) {
+      sendResponse({ ok: false, error: 'No active tab' });
+      return;
+    }
+    void sendContentMessage(targetTabId, { type: 'pidm-open', url: message.url })
+      .then(() => sendResponse({ ok: true }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
   }
   if (message.type === 'video-formats') {
     const streams = getTabMedia(sender.tab?.id);
@@ -302,9 +376,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const chosen = topMaster || passedMatch || streams[0] || null;
     const mediaUrl = topMaster ? topMaster.url : (message.mediaUrl || chosen?.url);
     const referer = message.referer || chosen?.referer;
-    void api('media/formats', { url: message.url, mediaUrl, userAgent: message.userAgent, referer })
-      .then(result => sendResponse({ ok: true, ...result, streams, resolvedMediaUrl: mediaUrl || result.resolvedMediaUrl, resolvedReferer: referer }))
-      .catch(error => sendResponse({ ok: false, error: error.message, streams, resolvedMediaUrl: mediaUrl, resolvedReferer: referer }));
+    const origin = message.origin || chosen?.origin;
+    void api('media/formats', { url: message.url, mediaUrl, userAgent: message.userAgent, referer, origin })
+      .then(result => sendResponse({
+        ok: true,
+        ...result,
+        streams,
+        resolvedMediaUrl: mediaUrl || result.resolvedMediaUrl,
+        resolvedReferer: referer || result.resolvedReferer,
+        resolvedOrigin: origin || result.resolvedOrigin
+      }))
+      .catch(error => sendResponse({
+        ok: false,
+        error: error.message,
+        streams,
+        resolvedMediaUrl: mediaUrl,
+        resolvedReferer: referer,
+        resolvedOrigin: origin
+      }));
     return true;
   }
   if (message.type === 'job-status') {

@@ -5,7 +5,8 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { downloadMedia, discoverStreamInHtml, mediaMode, inspectMedia, qualityChoices, formatSelection, videoQuality, mediaInput, mediaSource } from '../src/media.js';
+import { startServer } from '../src/server.js';
+import { downloadMedia, discoverStreamInHtml, unpackPackedJs, mediaMode, inspectMedia, qualityChoices, formatSelection, videoQuality, mediaInput, mediaSource } from '../src/media.js';
 
 test('website video mode selects extractor without changing direct links', () => {
   assert.equal(mediaMode('https://www.youtube.com/watch?v=example'), 'video');
@@ -104,5 +105,129 @@ test('mediaSource preserves explicit iframe referer and discoverStreamInHtml ext
     });
   } finally {
     await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('discoverStreamInHtml safely unpacks p,a,c,k,e,d embed scripts, resolves iframe embeds, and respects SSRF and challenge guards', async () => {
+  const packed = "eval(function(p,a,c,k,e,d){return p}('5(\"6\").7({8:[{9:\"0://1.2.3/4/a.b?c=d\"}]});',36,14,'https|cdn|embedhost|test|hls|jwplayer|v|setup|sources|file|master|m3u8|token|ok'.split('|'),0,{}))";
+  const [unpacked] = unpackPackedJs(packed);
+  assert.match(unpacked, /https:\/\/cdn\.embedhost\.test\/hls\/master\.m3u8\?token=ok/);
+
+  const b64 = Buffer.from('https://cdn.embedhost.test/mp4/movie.mp4?sig=ok').toString('base64');
+  let embedServer;
+  const watchServer = createServer((req, res) => {
+    if (req.url === '/watch/ep1') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(`<html><head><title>Episode 1</title></head><body><iframe src="https://ads.doubleclick.net/ad"></iframe><iframe src="http://127.0.0.1:${embedServer.address().port}/e/xyz"></iframe></body></html>`);
+      return;
+    }
+    if (req.url === '/turnstile') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<div class="cf-turnstile"></div><video src="https://cdn.test/no.mp4"></video>');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<script>const x = atob("${b64}");</script>`);
+  });
+  embedServer = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<html><head><title>Embed Player</title></head><body><script>${packed}</script></body></html>`);
+  });
+  await Promise.all([
+    new Promise(r => watchServer.listen(0, '127.0.0.1', r)),
+    new Promise(r => embedServer.listen(0, '127.0.0.1', r))
+  ]);
+
+  try {
+    const port = watchServer.address().port;
+    const ePort = embedServer.address().port;
+    const resolved = await discoverStreamInHtml(`http://127.0.0.1:${port}/watch/ep1`, { isUrlAllowed: async () => true });
+    assert.deepEqual(resolved, {
+      mediaUrl: 'https://cdn.embedhost.test/hls/master.m3u8?token=ok',
+      title: 'Episode 1',
+      referer: `http://127.0.0.1:${ePort}/e/xyz`,
+      origin: `http://127.0.0.1:${ePort}`
+    });
+
+    // SSRF guard must block disallowed iframe targets
+    const blocked = await discoverStreamInHtml(`http://127.0.0.1:${port}/watch/ep1`, { isUrlAllowed: async () => false });
+    assert.equal(blocked, null);
+
+    // Anti-bot challenge pages must never be scraped
+    const challenged = await discoverStreamInHtml(`http://127.0.0.1:${port}/turnstile`);
+    assert.equal(challenged, null);
+
+    // atob() base64 fallback
+    const b64Found = await discoverStreamInHtml(`http://127.0.0.1:${port}/b64`);
+    assert.equal(b64Found?.mediaUrl, 'https://cdn.embedhost.test/mp4/movie.mp4?sig=ok');
+  } finally {
+    await Promise.all([
+      new Promise(r => watchServer.close(r)),
+      new Promise(r => embedServer.close(r))
+    ]);
+  }
+});
+
+test('direct downloads forward Referer, Origin, and User-Agent headers required by protected video CDNs', async () => {
+  const payload = Buffer.alloc(64 * 1024, 0x41);
+  const server = createServer((req, res) => {
+    if (
+      req.headers.referer !== 'https://embed.example.test/e/99' ||
+      req.headers.origin !== 'https://embed.example.test' ||
+      req.headers['user-agent'] !== 'CustomTestUA/1.0'
+    ) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+    const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${payload.length}`,
+        'Content-Length': String(end - start + 1),
+        'Accept-Ranges': 'bytes',
+        'Content-Type': 'video/mp4'
+      });
+      res.end(payload.subarray(start, end + 1));
+      return;
+    }
+    res.writeHead(200, { 'Content-Length': String(payload.length), 'Content-Type': 'video/mp4' });
+    res.end(payload);
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const root = await mkdtemp(join(tmpdir(), 'pidm-origin-'));
+  const app = await startServer({ root, dataDir: root, listenPort: 0, allowPrivateUrls: true });
+  try {
+    const res = await fetch(`${app.url}api/jobs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Download-Token': app.token },
+      body: JSON.stringify({
+        url: `http://127.0.0.1:${server.address().port}/tokenhash123`,
+        name: 'StrictCdnVideo.mp4',
+        mode: 'auto',
+        segments: 2,
+        referer: 'https://embed.example.test/e/99',
+        origin: 'https://embed.example.test',
+        userAgent: 'CustomTestUA/1.0'
+      })
+    });
+    assert.equal(res.status, 201);
+    const { id } = await res.json();
+    let job;
+    for (let i = 0; i < 60; i++) {
+      const jobs = await (await fetch(`${app.url}api/jobs`, { headers: { 'X-Download-Token': app.token } })).json();
+      job = jobs.find(j => j.id === id);
+      if (job?.status === 'completed' || job?.status === 'failed') break;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    assert.equal(job?.status, 'completed', job?.error);
+    const saved = await readFile(join(root, 'StrictCdnVideo.mp4'));
+    assert.equal(saved.length, payload.length);
+  } finally {
+    await app.close();
+    await new Promise(r => server.close(r));
+    await rm(root, { recursive: true, force: true });
   }
 });

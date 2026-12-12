@@ -30,12 +30,22 @@ export function mediaMode(url, requested = 'auto') {
   return requested === 'auto' ? 'direct' : requested;
 }
 
-export function mediaInput(url, { mediaUrl, userAgent, referer } = {}) {
+function safeOriginHeader(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value !== 'string' || /[\r\n]/.test(value) || value.length > 512) throw new Error('Invalid browser origin');
+  let parsed;
+  try { parsed = new URL(value); } catch { throw new Error('Invalid browser origin'); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid browser origin');
+  return parsed.origin;
+}
+
+export function mediaInput(url, { mediaUrl, userAgent, referer, origin } = {}) {
+  const safeOrigin = safeOriginHeader(origin);
   if (isMagnetUrl(url)) {
-    return { url: url.trim(), mediaUrl: undefined, userAgent, referer };
+    return { url: url.trim(), mediaUrl: undefined, userAgent, referer, ...(safeOrigin ? { origin: safeOrigin } : {}) };
   }
   if (/^torrent:\/\/local\/[a-f0-9]{64}$/i.test(url || '')) {
-    return { url: url.trim(), mediaUrl: undefined, userAgent, referer };
+    return { url: url.trim(), mediaUrl: undefined, userAgent, referer, ...(safeOrigin ? { origin: safeOrigin } : {}) };
   }
   const parsed = new URL(url);
   if (!['http:', 'https:', 'ftp:', 'ftps:'].includes(parsed.protocol)) throw new Error('Only HTTP, HTTPS, FTP, FTPS, and magnet URLs are supported');
@@ -46,7 +56,7 @@ export function mediaInput(url, { mediaUrl, userAgent, referer } = {}) {
   }
   if (userAgent !== undefined && (typeof userAgent !== 'string' || /[\r\n]/.test(userAgent) || userAgent.length > 1024)) throw new Error('Invalid browser user agent');
   if (referer !== undefined && (typeof referer !== 'string' || /[\r\n]/.test(referer) || referer.length > 2048)) throw new Error('Invalid browser referer');
-  return { url: parsed.href, mediaUrl: source?.href, userAgent, referer };
+  return { url: parsed.href, mediaUrl: source?.href, userAgent, referer, ...(safeOrigin ? { origin: safeOrigin } : {}) };
 }
 
 export function mediaSource(input) {
@@ -141,8 +151,13 @@ async function runEngine(args, { signal, command = defaultCommand, commandPrefix
   }
 }
 
-function browserHeaders({ referer, userAgent }) {
-  return [...(referer ? ['--referer', referer] : []), ...(userAgent ? ['--user-agent', userAgent] : [])];
+function browserHeaders({ referer, origin, userAgent }) {
+  const safeOrigin = safeOriginHeader(origin);
+  return [
+    ...(referer ? ['--referer', referer] : []),
+    ...(safeOrigin ? ['--add-header', `Origin:${safeOrigin}`] : []),
+    ...(userAgent ? ['--user-agent', userAgent] : [])
+  ];
 }
 
 let ffmpegValid = null;
@@ -156,19 +171,149 @@ export function ffmpegAvailable() {
   return ffmpegValid;
 }
 
-export async function discoverStreamInHtml(pageUrl, { userAgent, signal } = {}) {
+const PACKED_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+function readQuotedLiteral(source, start) {
+  const quote = source[start];
+  if (quote !== "'" && quote !== '"') return null;
+  let value = '';
+  for (let i = start + 1; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '\\' && i + 1 < source.length) {
+      const next = source[i + 1];
+      if (next === 'n') value += '\n';
+      else if (next === 'r') value += '\r';
+      else if (next === 't') value += '\t';
+      else value += next;
+      i++;
+      continue;
+    }
+    if (ch === quote) return { value, end: i + 1 };
+    value += ch;
+  }
+  return null;
+}
+
+function encodePackedIndex(index, radix) {
+  if (radix <= 1) return '';
+  if (index === 0) return '0';
+  let n = index;
+  let out = '';
+  while (n > 0) {
+    out = PACKED_ALPHABET[n % radix] + out;
+    n = Math.floor(n / radix);
+  }
+  return out;
+}
+
+export function unpackPackedJs(html) {
+  const outputs = [];
+  const markerRe = /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/g;
+  let match;
+  let count = 0;
+  while ((match = markerRe.exec(html)) && count < 8) {
+    count++;
+    const callIdx = html.indexOf('}(', match.index);
+    if (callIdx === -1) continue;
+    let cursor = callIdx + 2;
+    while (cursor < html.length && /\s/.test(html[cursor])) cursor++;
+    const payloadLit = readQuotedLiteral(html, cursor);
+    if (!payloadLit || payloadLit.value.length > 512 * 1024) continue;
+    const tail = html.slice(payloadLit.end, payloadLit.end + 512 * 1024);
+    const argsMatch = /^\s*,\s*(\d{1,2})\s*,\s*(\d{1,5})\s*,\s*(['"])([\s\S]*?)\3\.split\(\s*(['"])\|\5\s*\)/.exec(tail);
+    if (!argsMatch) continue;
+    const radix = Number(argsMatch[1]);
+    const wordCount = Number(argsMatch[2]);
+    if (radix < 2 || radix > 62 || wordCount <= 0 || wordCount > 50000) continue;
+    const dict = argsMatch[4].split('|');
+    const lookup = new Map();
+    for (let i = Math.min(wordCount, dict.length) - 1; i >= 0; i--) {
+      if (dict[i]) lookup.set(encodePackedIndex(i, radix), dict[i]);
+    }
+    const unpacked = payloadLit.value.replace(/\b[0-9a-zA-Z]+\b/g, token => lookup.get(token) ?? token);
+    outputs.push(unpacked);
+  }
+  return outputs;
+}
+
+function extractStreamsAndEmbeds(html, pageUrl) {
+  const candidates = [];
+  const seenStreams = new Set();
+  const pushCandidate = raw => {
+    if (!raw) return;
+    const cleaned = raw
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/&amp;/g, '&')
+      .trim();
+    if (!cleaned || /^(?:blob:|data:|javascript:|#)/i.test(cleaned)) return;
+    if (/\.(?:ts|m4s|aac|vtt|srt|png|jpe?g|gif|webp|css|js)(?:$|[?#])/i.test(cleaned)) return;
+    try {
+      const resolved = new URL(cleaned, pageUrl);
+      if (!['http:', 'https:'].includes(resolved.protocol)) return;
+      if (seenStreams.has(resolved.href)) return;
+      seenStreams.add(resolved.href);
+      candidates.push(resolved.href);
+    } catch {}
+  };
+
+  const blocks = [html, ...unpackPackedJs(html)];
+  for (const block of blocks) {
+    for (const m of block.matchAll(/<meta[^>]+property=["']og:video(?::url|:secure_url)?["'][^>]+content=["']([^"']+)["']/gi)) pushCandidate(m[1]);
+    for (const m of block.matchAll(/<(?:video|source)[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) pushCandidate(m[1]);
+    for (const m of block.matchAll(/["']?(?:contentUrl|file|hls\d*|streamUrl|videoUrl|mp4Url|backup|src)["']?\s*:\s*["'](https?:[^"']+|\/[^"']+\.(?:m3u8|mpd|mp4|webm)[^"']*)["']/gi)) pushCandidate(m[1]);
+    for (const m of block.matchAll(/atob\s*\(\s*["']([A-Za-z0-9+/=]{16,1024})["']\s*\)/g)) {
+      try {
+        const decoded = Buffer.from(m[1], 'base64').toString('utf8');
+        if (/^https?:\/\/\S+\.(?:m3u8|mpd|mp4|webm|m4v)(?:\?\S*)?$/i.test(decoded)) pushCandidate(decoded);
+      } catch {}
+    }
+    for (const m of block.matchAll(/(https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|m4v)(?:[^"'\s<>\\]*)?)/gi)) pushCandidate(m[1]);
+  }
+
+  const embeds = [];
+  const seenEmbeds = new Set();
+  for (const m of html.matchAll(/<iframe[^>]+(?:src|data-src)=["']([^"']+)["']/gi)) {
+    const raw = (m[1] || '').replace(/&amp;/g, '&').trim();
+    if (!raw || /^(?:about:|javascript:|data:)/i.test(raw)) continue;
+    try {
+      const resolved = new URL(raw, pageUrl);
+      if (!['http:', 'https:'].includes(resolved.protocol)) continue;
+      const lower = resolved.href.toLowerCase();
+      if (/(?:doubleclick|googlesyndication|googletagmanager|googleadservices|recaptcha|hcaptcha|turnstile|facebook\.com\/plugins|platform\.twitter|analytics)/i.test(lower)) continue;
+      if (seenEmbeds.has(resolved.href)) continue;
+      seenEmbeds.add(resolved.href);
+      let score = 0;
+      if (/\/(?:e|embed|player|play|v)\//i.test(resolved.pathname) || /(?:player|embed|stream|voe|dood|lulu|sb|vid|filemoon|wish|jk)/i.test(resolved.hostname)) score += 3;
+      embeds.push({ url: resolved.href, score });
+    } catch {}
+  }
+  embeds.sort((a, b) => b.score - a.score);
+
+  const manifest = candidates.find(u => /\.(?:m3u8|mpd)(?:$|[?#])/i.test(u));
+  return {
+    mediaUrl: manifest || candidates[0] || null,
+    embeds: embeds.map(e => e.url)
+  };
+}
+
+export async function discoverStreamInHtml(pageUrl, { userAgent, referer, signal, depth = 0, maxDepth = 2, isUrlAllowed, visited = new Set() } = {}) {
+  if (visited.has(pageUrl)) return null;
+  visited.add(pageUrl);
+
   const response = await fetch(pageUrl, {
     redirect: 'follow',
     signal,
     headers: {
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Encoding': 'identity',
+      ...(referer ? { 'Referer': referer } : {}),
       ...(userAgent ? { 'User-Agent': userAgent } : {})
     }
   });
   if (!response.ok) return null;
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('html') && !contentType.includes('json')) {
+  if (!contentType.includes('html') && !contentType.includes('json') && !contentType.includes('javascript')) {
     await response.body?.cancel().catch(() => {});
     return null;
   }
@@ -181,43 +326,49 @@ export async function discoverStreamInHtml(pageUrl, { userAgent, signal } = {}) 
   const titleMatch = /<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']|<title[^>]*>([^<]+)<\/title>/i.exec(html);
   const title = (titleMatch?.[1] || titleMatch?.[2] || '').trim() || null;
 
-  const candidates = [];
-  const pushCandidate = raw => {
-    if (!raw) return;
-    const cleaned = raw
-      .replace(/\\\//g, '/')
-      .replace(/\\u0026/gi, '&')
-      .replace(/&amp;/g, '&')
-      .trim();
-    if (!cleaned || cleaned.startsWith('blob:') || cleaned.startsWith('data:')) return;
-    try {
-      const resolved = new URL(cleaned, pageUrl);
-      if (!['http:', 'https:'].includes(resolved.protocol)) return;
-      candidates.push(resolved.href);
-    } catch {}
-  };
+  const { mediaUrl, embeds } = extractStreamsAndEmbeds(html, pageUrl);
+  if (mediaUrl) {
+    return depth === 0
+      ? { mediaUrl, title }
+      : { mediaUrl, title, referer: pageUrl, origin: new URL(pageUrl).origin };
+  }
 
-  for (const m of html.matchAll(/<meta[^>]+property=["']og:video(?::url|:secure_url)?["'][^>]+content=["']([^"']+)["']/gi)) pushCandidate(m[1]);
-  for (const m of html.matchAll(/<(?:video|source)[^>]+src=["']([^"']+)["']/gi)) pushCandidate(m[1]);
-  for (const m of html.matchAll(/["'](?:contentUrl|file|hls|streamUrl|videoUrl|mp4Url|src)["']\s*:\s*["'](https?:[^"']+|\/[^"']+\.(?:m3u8|mpd|mp4|webm)[^"']*)["']/gi)) pushCandidate(m[1]);
-  for (const m of html.matchAll(/(https?:\\?\/\\?\/[^"'\s<>\\]+\.(?:m3u8|mpd|mp4|webm|m4v)(?:[^"'\s<>\\]*)?)/gi)) pushCandidate(m[1]);
-
-  if (!candidates.length) return null;
-  const manifest = candidates.find(u => /\.(?:m3u8|mpd)(?:$|[?#])/i.test(u));
-  return { mediaUrl: manifest || candidates[0], title };
+  if (depth >= maxDepth || !embeds.length) return null;
+  for (const embedUrl of embeds.slice(0, 3)) {
+    if (visited.has(embedUrl)) continue;
+    if (isUrlAllowed && !(await isUrlAllowed(embedUrl).catch(() => false))) continue;
+    const inner = await discoverStreamInHtml(embedUrl, {
+      userAgent,
+      referer: pageUrl,
+      signal,
+      depth: depth + 1,
+      maxDepth,
+      isUrlAllowed,
+      visited
+    }).catch(() => null);
+    if (inner?.mediaUrl) {
+      return {
+        mediaUrl: inner.mediaUrl,
+        title: title || inner.title,
+        referer: inner.referer || embedUrl,
+        origin: inner.origin || new URL(embedUrl).origin
+      };
+    }
+  }
+  return null;
 }
 
-export async function inspectMedia(url, { mediaUrl, userAgent, referer, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
-  const input = mediaInput(url, { mediaUrl, userAgent, referer });
+export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, isUrlAllowed, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
+  const input = mediaInput(url, { mediaUrl, userAgent, referer, origin });
   const source = mediaSource(input);
-  const runInspect = async (targetUrl, ref) => {
+  const runInspect = async (targetUrl, ref, orig) => {
     let info;
     let formats;
     await runEngine([
       '--skip-download', '--simulate', '--socket-timeout', '15', '--retries', '1', '--extractor-retries', '1',
       '--print', 'PD_INFO:%(.{id,title})j',
       '--print', 'PD_FORMATS:%(formats.:.{height,vcodec,acodec,has_drm})j',
-      ...browserHeaders({ referer: ref, userAgent: input.userAgent }),
+      ...browserHeaders({ referer: ref, origin: orig, userAgent: input.userAgent }),
       targetUrl
     ], { signal, command, commandPrefix, onLine: line => {
       if (line.startsWith('PD_INFO:')) info = JSON.parse(line.slice('PD_INFO:'.length));
@@ -228,16 +379,20 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, signal =
   };
 
   try {
-    return await runInspect(source.target, source.referer);
+    return await runInspect(source.target, source.referer, input.origin);
   } catch (error) {
     if (!input.mediaUrl && !command && /Unsupported URL/i.test(error.message) && /^https?:/i.test(input.url)) {
-      const discovered = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, signal }).catch(() => null);
+      const discovered = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, referer: input.referer, isUrlAllowed, signal }).catch(() => null);
       if (discovered?.mediaUrl) {
-        const result = await runInspect(discovered.mediaUrl, input.url);
+        const resolvedRef = discovered.referer || input.referer || input.url;
+        const resolvedOrig = discovered.origin || input.origin || safeOriginHeader(resolvedRef);
+        const result = await runInspect(discovered.mediaUrl, resolvedRef, resolvedOrig);
         return {
           ...result,
           title: discovered.title || result.title,
-          resolvedMediaUrl: discovered.mediaUrl
+          resolvedMediaUrl: discovered.mediaUrl,
+          resolvedReferer: resolvedRef,
+          resolvedOrigin: resolvedOrig
         };
       }
     }
@@ -245,7 +400,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, signal =
   }
 }
 
-export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, userAgent, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {
+export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, origin, userAgent, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {
   if (!Number.isInteger(fragments) || fragments < 1 || fragments > 4) throw new Error('Video fragment connections must be 1-4');
   const merging = ffmpegAvailable();
   if (videoQuality(quality) !== 'best' && !merging) throw new Error('Quality selection needs FFmpeg. Run npm run setup:ffmpeg');
@@ -262,7 +417,7 @@ export async function downloadMedia(url, { root, signal, quality = 'best', fragm
     '--progress-template', 'download:PD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s',
     '--print', 'before_dl:PD_TITLE:%(title)j',
     '--print', 'after_move:PD_FILE:%(filepath)j',
-    ...browserHeaders({ referer, userAgent }), url
+    ...browserHeaders({ referer, origin, userAgent }), url
   ], { signal, command, commandPrefix, onLine: line => {
     const progress = /^PD_PROGRESS:(\d+|NA):(\d+|NA):(\d+|NA)/.exec(line);
     if (progress) onProgress(numberOrNull(progress[1]), numberOrNull(progress[2]) ?? numberOrNull(progress[3]));

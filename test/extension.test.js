@@ -664,3 +664,200 @@ test('background webRequest sniffer captures extensionless HLS/video streams per
   assert.equal(calls[0][1].mediaUrl, 'https://surrit.com/abc/playlist.m3u8');
   assert.equal(calls[0][1].referer, undefined);
 });
+
+test('webRequest sniffer catches 206 partial-range extensionless MP4s with Origin/Referer and ignores init segments', async () => {
+  const calls = [];
+  let messageListener;
+  let beforeSendListener;
+  let headersListener;
+  const script = (await readFile(new URL('../extension/background.js', import.meta.url), 'utf8'))
+    .replace("import { api } from './connection.js';", '');
+  const context = {
+    URL, Date, Set, Map, console,
+    api: async (path, body) => { calls.push([path, body]); return { ok: true, id: 'job-cdn' }; },
+    chrome: {
+      runtime: { onInstalled: { addListener() {} }, onMessage: { addListener(fn) { messageListener = fn; } }, openOptionsPage() {} },
+      contextMenus: { create() {}, removeAll(cb) { cb?.(); }, onClicked: { addListener() {} } },
+      action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {}, onClicked: { addListener() {} } },
+      storage: { local: { get: async d => d } },
+      tabs: { create: async () => {}, onRemoved: { addListener() {} } },
+      webRequest: {
+        onBeforeSendHeaders: { addListener(fn) { beforeSendListener = fn; } },
+        onHeadersReceived: { addListener(fn) { headersListener = fn; } }
+      }
+    }
+  };
+  runInNewContext(script, context);
+
+  beforeSendListener({
+    requestId: 'dood-1',
+    tabId: 77,
+    requestHeaders: [
+      { name: 'Referer', value: 'https://dood.example.test/e/abc123' },
+      { name: 'Origin', value: 'https://dood.example.test' }
+    ]
+  });
+  // Range probe where Content-Length is small (64 KB) while Content-Range total is 500 MB
+  headersListener({
+    requestId: 'dood-1',
+    tabId: 77,
+    type: 'media',
+    statusCode: 206,
+    url: 'https://cdn99.example.test/u5kj89hash?token=xyz',
+    responseHeaders: [
+      { name: 'Content-Type', value: 'application/octet-stream' },
+      { name: 'Content-Length', value: '65536' },
+      { name: 'Content-Range', value: 'bytes 0-65535/524288000' }
+    ]
+  });
+  // DASH init segment must be ignored
+  headersListener({
+    requestId: 'init-1',
+    tabId: 77,
+    statusCode: 206,
+    url: 'https://cdn99.example.test/init-v1.mp4',
+    responseHeaders: [
+      { name: 'Content-Type', value: 'video/mp4' },
+      { name: 'Content-Range', value: 'bytes 0-1200/1200' }
+    ]
+  });
+
+  const media = await new Promise(resolve => messageListener({ type: 'get-tab-media', tabId: 77 }, {}, resolve));
+  assert.equal(media.streams.length, 1);
+  assert.equal(media.streams[0].kind, 'video');
+  assert.equal(media.streams[0].size, 524288000);
+  assert.equal(media.streams[0].referer, 'https://dood.example.test/e/abc123');
+  assert.equal(media.streams[0].origin, 'https://dood.example.test');
+});
+
+test('toolbar pidm-open uses cross-frame sniffed streams and downloads extensionless MP4 directly with Origin/Referer', async () => {
+  const script = await readFile(new URL('../extension/content.js', import.meta.url), 'utf8');
+  const sent = [];
+  const sandbox = contentContext(async message => {
+    sent.push(message);
+    if (message.type === 'get-tab-media') {
+      return {
+        ok: true,
+        streams: [{
+          url: 'https://cdn99.example.test/hash999?token=ok',
+          kind: 'video',
+          ext: 'mp4',
+          label: 'MP4 video',
+          host: 'cdn99.example.test',
+          size: 400000000,
+          referer: 'https://lulu.example.test/e/99',
+          origin: 'https://lulu.example.test'
+        }]
+      };
+    }
+    if (message.type === 'video-formats') return { ok: false, error: 'Unsupported URL', streams: sent.find(m => m.type === 'get-tab-media') ? [{ url: 'https://cdn99.example.test/hash999?token=ok', kind: 'video', ext: 'mp4', label: 'MP4 video', host: 'cdn99.example.test', size: 400000000, referer: 'https://lulu.example.test/e/99', origin: 'https://lulu.example.test' }] : [] };
+    if (message.type === 'download-url') return { ok: true, id: 'job-direct-vid' };
+    return { ok: true };
+  }, []);
+  sandbox.context.document.title = 'Anime Ep 12 — Watch';
+  runInNewContext(script, sandbox.context);
+
+  const overlay = sandbox.created[5];
+  await sandbox.runtimeListener({ type: 'pidm-open', url: 'https://watch.example.test/ep-12' });
+  await flush();
+  assert.equal(overlay.style.display, 'flex', 'Toolbar click must open Video Dialog when iframe stream was sniffed');
+  const bodyEl = overlay.querySelector('.pidm-body');
+  const actions = findFirst(bodyEl, '.pidm-actions');
+  const dlBtn = actions.children.find(c => c.textContent === 'Download video file');
+  assert.ok(dlBtn, 'Extensionless video/mp4 stream must offer direct multi-segment Download video file');
+  await dlBtn.listeners.click[0]();
+  await flush();
+  const dl = sent.find(m => m.type === 'download-url');
+  assert.equal(dl.url, 'https://cdn99.example.test/hash999?token=ok');
+  assert.equal(dl.mode, 'auto');
+  assert.equal(dl.referer, 'https://lulu.example.test/e/99');
+  assert.equal(dl.origin, 'https://lulu.example.test');
+  assert.equal(dl.name, 'Anime Ep 12 — Watch.mp4');
+});
+
+test('extension popup displays detected page media streams and triggers 1-click downloads with headers', async () => {
+  const html = await readFile(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  assert.match(html, /id="page-media-section"/);
+  assert.match(html, /id="popup-media"/);
+  assert.match(html, /id="btn-scan-page"/);
+
+  const script = (await readFile(new URL('../extension/popup.js', import.meta.url), 'utf8'))
+    .replace("import { connect, api } from './connection.js';", '');
+  const sent = [];
+  const selectors = new Map();
+  const makeNode = (id = '') => {
+    const node = {
+      id, textContent: '', title: '', className: '', hidden: false, disabled: false, children: [], listeners: {},
+      style: {}, innerHTML: '',
+      append(...kids) { node.children.push(...kids); },
+      replaceChildren(...kids) { node.children = kids; },
+      addEventListener(evt, fn) { (node.listeners[evt] ||= []).push(fn); }
+    };
+    return node;
+  };
+  for (const id of [
+    'conn-pill', 'conn-text', 'stat-speed', 'stat-active', 'stat-queued', 'total-count',
+    'popup-jobs', 'popup-empty', 'page-media-section', 'media-count', 'popup-media',
+    'btn-scan-page', 'btn-open-manager', 'btn-reconnect', 'btn-open-settings'
+  ]) {
+    selectors.set(`#${id}`, makeNode(id));
+  }
+  const ctx = {
+    URL,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    navigator: { userAgent: 'PopupUA' },
+    window: { addEventListener() {}, close() {} },
+    document: {
+      querySelector: sel => selectors.get(sel) || null,
+      createElement: () => makeNode()
+    },
+    api: async path => path === 'stats' ? { speed: 0, totals: { downloading: 0, queued: 0 } } : [],
+    connect: async () => {},
+    chrome: {
+      tabs: { query: async () => [{ id: 12, url: 'https://watch.example.test/show', title: 'Show Ep 3' }] },
+      runtime: {
+        openOptionsPage() {},
+        sendMessage: async msg => {
+          sent.push(msg);
+          if (msg.type === 'get-tab-media') {
+            return {
+              ok: true,
+              streams: [{
+                url: 'https://voe.cdn.test/hls/master.m3u8',
+                kind: 'hls',
+                ext: 'mp4',
+                label: 'HLS master (.m3u8)',
+                host: 'voe.cdn.test',
+                size: null,
+                referer: 'https://voe.sx/e/123',
+                origin: 'https://voe.sx'
+              }]
+            };
+          }
+          if (msg.type === 'download-url') return { ok: true, id: 'popup-dl-1' };
+          return { ok: true };
+        }
+      }
+    }
+  };
+  runInNewContext(script, ctx);
+  await flush();
+
+  const mediaSection = selectors.get('#page-media-section');
+  const mediaList = selectors.get('#popup-media');
+  assert.equal(mediaSection.hidden, false);
+  assert.equal(selectors.get('#media-count').textContent, '1 stream');
+  assert.equal(mediaList.children.length, 1);
+
+  const card = mediaList.children[0];
+  const dlBtn = card.children[0].children[2].children[1];
+  await dlBtn.listeners.click[0]();
+  const dl = sent.find(m => m.type === 'download-url');
+  assert.ok(dl);
+  assert.equal(dl.mediaUrl, 'https://voe.cdn.test/hls/master.m3u8');
+  assert.equal(dl.referer, 'https://voe.sx/e/123');
+  assert.equal(dl.origin, 'https://voe.sx');
+  assert.equal(dl.userAgent, 'PopupUA');
+  assert.equal(dl.mode, 'video');
+});

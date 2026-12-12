@@ -97,6 +97,16 @@ async function writeAt(handle, chunk, position) {
   }
 }
 
+function directRequestHeaders(job, extra = {}) {
+  return {
+    'Accept-Encoding': 'identity',
+    ...(job.referer ? { Referer: job.referer } : {}),
+    ...(job.origin ? { Origin: job.origin } : {}),
+    ...(job.userAgent ? { 'User-Agent': job.userAgent } : {}),
+    ...extra
+  };
+}
+
 export class DownloadManager {
   constructor(root = join(homedir(), 'Downloads', 'Personal Downloader'), onChange, options = {}) {
     this.root = root;
@@ -117,6 +127,7 @@ export class DownloadManager {
     this.closing = false;
     this.starting = false;
     this.allowPrivateUrls = options.allowPrivateUrls === true;
+    this.isUrlAllowed = typeof options.isUrlAllowed === 'function' ? options.isUrlAllowed : null;
     this.pythonEnabled = options.pythonEnabled === true;
     this.speedLimit = options.speedLimit ?? 0; // bytes per second, 0 = unlimited
     this.scheduleAt = options.scheduleAt ?? null; // timestamp to start all queued jobs
@@ -1143,7 +1154,7 @@ export class DownloadManager {
   }
 
   async probe(job, signal) {
-    return this.pool.retry(job.url, signal, () => this.pool.response(job.url, { signal, headers: { Range: 'bytes=0-0', 'Accept-Encoding': 'identity', ...(job.referer ? { Referer: job.referer } : {}) } }, async response => {
+    return this.pool.retry(job.url, signal, () => this.pool.response(job.url, { signal, headers: directRequestHeaders(job, { Range: 'bytes=0-0' }) }, async response => {
       if (response.headers.get('content-type')?.toLowerCase().startsWith('text/html')) return { webpage: true };
       const range = response.status === 206 ? /^bytes 0-0\/(\d+)$/.exec(response.headers.get('content-range') || '') : null;
       if (response.status === 206 && !range) throw new Error('Invalid server probe range');
@@ -1157,8 +1168,8 @@ export class DownloadManager {
     const directory = this.mediaPath(job);
     await mkdir(directory, { recursive: true });
     let lastReceived = 0;
-    const runDownload = (targetUrl, ref) => downloadMedia(targetUrl, {
-      root: directory, signal, quality: job.quality, referer: ref, userAgent: job.userAgent,
+    const runDownload = (targetUrl, ref, orig = job.origin) => downloadMedia(targetUrl, {
+      root: directory, signal, quality: job.quality, referer: ref, origin: orig, userAgent: job.userAgent,
       fragments: Math.min(4, job.segmentsRequested),
       onProgress: (received, total) => {
         if (received !== null && received < lastReceived) lastReceived = 0;
@@ -1180,15 +1191,17 @@ export class DownloadManager {
 
     let output;
     try {
-      output = await runDownload(source.target, source.referer);
+      output = await runDownload(source.target, source.referer, job.origin);
     } catch (error) {
       if (!job.mediaUrl && /Unsupported URL/i.test(error.message)) {
-        const discovered = await discoverStreamInHtml(job.url, { userAgent: job.userAgent, signal }).catch(() => null);
+        const discovered = await discoverStreamInHtml(job.url, { userAgent: job.userAgent, referer: job.referer, isUrlAllowed: this.isUrlAllowed, signal }).catch(() => null);
         if (discovered?.mediaUrl) {
           job.mediaUrl = discovered.mediaUrl;
+          if (discovered.referer) job.referer = discovered.referer;
+          if (discovered.origin) job.origin = discovered.origin;
           if (!job.explicitName && discovered.title) job.name = safeName(discovered.title);
           lastReceived = 0;
-          output = await runDownload(discovered.mediaUrl, job.url);
+          output = await runDownload(discovered.mediaUrl, discovered.referer || job.referer || job.url, discovered.origin || job.origin);
         } else {
           throw error;
         }
@@ -1736,7 +1749,7 @@ export class DownloadManager {
         return;
       }
       const start = part.start + done;
-      const headers = { 'Accept-Encoding': 'identity', ...(job.referer ? { Referer: job.referer } : {}) };
+      const headers = directRequestHeaders(job);
       if (part.end !== null) headers.Range = 'bytes=' + start + '-' + part.end;
       if (headers.Range && job.etag) headers['If-Range'] = job.etag;
       else if (headers.Range && job.lastModified) headers['If-Range'] = job.lastModified;
