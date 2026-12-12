@@ -1194,7 +1194,8 @@ export class DownloadManager {
         if (total !== null) job.total = total;
         this.notify();
       },
-      onTitle: title => { job.name = safeName(title); this.notify(); }
+      onTitle: title => { job.name = safeName(title); this.notify(); },
+      onDetail: detail => { job.detail = detail; this.notify(true); }
     });
 
     let output;

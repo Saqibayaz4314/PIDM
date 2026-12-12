@@ -320,8 +320,90 @@ test('stream-relay parses HLS qualities, rewrites AES-128 manifests, and enforce
 
     allowRemote = false;
     assert.equal((await fetch(proxiedMaster)).status, 403, 'SSRF gate must reject disallowed upstream targets');
+
+    // Verify 429 Retry-After backoff recovers transparently inside stream relay
+    allowRemote = true;
+    let throttledHits = 0;
+    const rateServer = createServer((req, res) => {
+      throttledHits++;
+      if (throttledHits <= 2) {
+        res.writeHead(429, { 'Retry-After': '0' });
+        res.end('Too Many Requests');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+      res.end('RECOVERED');
+    });
+    await new Promise(r => rateServer.listen(0, '127.0.0.1', r));
+    try {
+      const rateUrl = relay.proxyUrl(`http://127.0.0.1:${rateServer.address().port}/seg.ts`, 'seg.ts');
+      const recovered = await fetch(rateUrl);
+      assert.equal(recovered.status, 200);
+      assert.equal(await recovered.text(), 'RECOVERED');
+      assert.equal(throttledHits, 3);
+    } finally {
+      await new Promise(r => rateServer.close(r));
+    }
   } finally {
     await relay.close();
     await new Promise(r => upstream.close(r));
+  }
+});
+
+test('stream-relay refreshes expired 403 segment tokens mid-stream for multi-hour HLS downloads', async () => {
+  let refreshes = 0;
+  const cdn = createServer((req, res) => {
+    const reqUrl = new URL(req.url, 'http://127.0.0.1');
+    if (reqUrl.pathname === '/hls/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720\n/hls/sub.m3u8?t=fresh\n');
+      return;
+    }
+    if (reqUrl.pathname === '/hls/sub.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n/hls/seg900.ts?t=fresh\n');
+      return;
+    }
+    if (reqUrl.pathname === '/hls/seg900.ts') {
+      if (reqUrl.searchParams.get('t') !== 'fresh') {
+        res.writeHead(403);
+        res.end('Expired token');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'video/mp2t' });
+      res.end('FRESH_SEGMENT_DATA');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(r => cdn.listen(0, '127.0.0.1', r));
+  const port = cdn.address().port;
+
+  const relay = await startStreamRelay({
+    referer: 'https://embed.example.test/',
+    origin: 'https://embed.example.test',
+    userAgent: 'LongHlsUA/1.0',
+    refreshStream: async () => {
+      refreshes++;
+      return { mediaUrl: `http://127.0.0.1:${port}/hls/master.m3u8?t=fresh` };
+    }
+  });
+
+  try {
+    const expiredSegUrl = relay.proxyUrl(`http://127.0.0.1:${port}/hls/seg900.ts?t=expired`, 'seg.ts');
+    const res = await fetch(expiredSegUrl);
+    assert.equal(res.status, 200);
+    assert.equal(await res.text(), 'FRESH_SEGMENT_DATA');
+    assert.equal(refreshes, 1);
+
+    // Subsequent fetch with an old URL must hit the updated token cache immediately without another refresh
+    const cachedRes = await fetch(expiredSegUrl);
+    assert.equal(cachedRes.status, 200);
+    assert.equal(await cachedRes.text(), 'FRESH_SEGMENT_DATA');
+    assert.equal(refreshes, 1);
+  } finally {
+    await relay.close();
+    await new Promise(r => cdn.close(r));
   }
 });
