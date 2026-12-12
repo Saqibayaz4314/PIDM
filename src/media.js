@@ -4,6 +4,7 @@ import { readdir, stat } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 import { runtimeResources } from './resources.js';
 import { isMagnetUrl, isTorrentUrl } from './torrent.js';
+import { inspectHlsStream, startStreamRelay } from './stream-relay.js';
 
 const resources = runtimeResources();
 const defaultCommand = resources.extractor;
@@ -151,11 +152,13 @@ async function runEngine(args, { signal, command = defaultCommand, commandPrefix
   }
 }
 
-function browserHeaders({ referer, origin, userAgent }) {
+function browserHeaders({ referer, origin, userAgent, targetUrl = '' }) {
   const safeOrigin = safeOriginHeader(origin);
+  const isManifest = /\.(?:m3u8|mpd)(?:$|[?#])/i.test(targetUrl);
   return [
     ...(referer ? ['--referer', referer] : []),
     ...(safeOrigin ? ['--add-header', `Origin:${safeOrigin}`] : []),
+    ...(isManifest ? ['--add-header', 'Accept:*/*', '--add-header', 'Sec-Fetch-Mode:cors'] : []),
     ...(userAgent ? ['--user-agent', userAgent] : [])
   ];
 }
@@ -358,6 +361,42 @@ export async function discoverStreamInHtml(pageUrl, { userAgent, referer, signal
   return null;
 }
 
+function fallbackTitleFromUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    const seg = parsed.pathname.split('/').filter(Boolean).pop();
+    return seg && seg !== 'master.m3u8' && seg !== 'playlist.m3u8' ? decodeURIComponent(seg) : parsed.hostname;
+  } catch {
+    return 'Video download';
+  }
+}
+
+function sanitizeOutputStem(value) {
+  return String(value || '')
+    .replace(/\.(?:mp4|mkv|webm|mov|m4v|flv|avi)$/i, '')
+    .replace(/[<>:"/\\|?*\u0000-\u001f%]/g, '_')
+    .replace(/[. ]+$/, '')
+    .slice(0, 120);
+}
+
+async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUrlAllowed, signal }) {
+  if (isUrlAllowed && !(await isUrlAllowed(targetUrl).catch(() => false))) return false;
+  const response = await fetch(targetUrl, {
+    redirect: 'follow',
+    signal,
+    headers: {
+      'Accept': '*/*',
+      'Sec-Fetch-Mode': 'cors',
+      ...(referer ? { 'Referer': referer } : {}),
+      ...(origin ? { 'Origin': origin } : {}),
+      ...(userAgent ? { 'User-Agent': userAgent } : {})
+    }
+  }).catch(() => null);
+  if (!response) return false;
+  await response.body?.cancel().catch(() => {});
+  return response.ok;
+}
+
 export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, isUrlAllowed, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
   const input = mediaInput(url, { mediaUrl, userAgent, referer, origin });
   const source = mediaSource(input);
@@ -368,7 +407,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
       '--skip-download', '--simulate', '--socket-timeout', '15', '--retries', '1', '--extractor-retries', '1',
       '--print', 'PD_INFO:%(.{id,title})j',
       '--print', 'PD_FORMATS:%(formats.:.{height,vcodec,acodec,has_drm})j',
-      ...browserHeaders({ referer: ref, origin: orig, userAgent: input.userAgent }),
+      ...browserHeaders({ referer: ref, origin: orig, userAgent: input.userAgent, targetUrl }),
       targetUrl
     ], { signal, command, commandPrefix, onLine: line => {
       if (line.startsWith('PD_INFO:')) info = JSON.parse(line.slice('PD_INFO:'.length));
@@ -378,21 +417,62 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
     return { title: info.title, qualities: qualityChoices(formats), mergingAvailable: ffmpegAvailable() };
   };
 
+  const inspectWithRelayFallback = async (targetUrl, ref, orig, knownTitle = null) => {
+    try {
+      return await runInspect(targetUrl, ref, orig);
+    } catch (err) {
+      if (!command && /\bHTTP Error 403\b/i.test(err.message) && /\.(?:m3u8)(?:$|[?#])/i.test(targetUrl)) {
+        try {
+          const hls = await inspectHlsStream(targetUrl, {
+            referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, mergingAvailable: ffmpegAvailable(), signal
+          });
+          return {
+            ...hls,
+            title: knownTitle || fallbackTitleFromUrl(input.url),
+            resolvedMediaUrl: targetUrl,
+            resolvedReferer: ref,
+            resolvedOrigin: orig
+          };
+        } catch (hlsErr) {
+          if (hlsErr.statusCode === 403 && input.url !== targetUrl && /^https?:/i.test(input.url)) {
+            const refreshed = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, referer: input.referer, isUrlAllowed, signal }).catch(() => null);
+            if (refreshed?.mediaUrl) {
+              const rRef = refreshed.referer || input.referer || input.url;
+              const rOrig = refreshed.origin || input.origin || safeOriginHeader(rRef);
+              const hls = await inspectHlsStream(refreshed.mediaUrl, {
+                referer: rRef, origin: rOrig, userAgent: input.userAgent, isUrlAllowed, mergingAvailable: ffmpegAvailable(), signal
+              });
+              return {
+                ...hls,
+                title: refreshed.title && !/^loading/i.test(refreshed.title) ? refreshed.title : (knownTitle || fallbackTitleFromUrl(input.url)),
+                resolvedMediaUrl: refreshed.mediaUrl,
+                resolvedReferer: rRef,
+                resolvedOrigin: rOrig
+              };
+            }
+          }
+        }
+      }
+      throw err;
+    }
+  };
+
   try {
-    return await runInspect(source.target, source.referer, input.origin);
+    return await inspectWithRelayFallback(source.target, source.referer, input.origin);
   } catch (error) {
     if (!input.mediaUrl && !command && /Unsupported URL/i.test(error.message) && /^https?:/i.test(input.url)) {
       const discovered = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, referer: input.referer, isUrlAllowed, signal }).catch(() => null);
       if (discovered?.mediaUrl) {
         const resolvedRef = discovered.referer || input.referer || input.url;
         const resolvedOrig = discovered.origin || input.origin || safeOriginHeader(resolvedRef);
-        const result = await runInspect(discovered.mediaUrl, resolvedRef, resolvedOrig);
+        const usableTitle = discovered.title && !/^loading/i.test(discovered.title) ? discovered.title : null;
+        const result = await inspectWithRelayFallback(discovered.mediaUrl, resolvedRef, resolvedOrig, usableTitle);
         return {
           ...result,
-          title: discovered.title || result.title,
-          resolvedMediaUrl: discovered.mediaUrl,
-          resolvedReferer: resolvedRef,
-          resolvedOrigin: resolvedOrig
+          title: usableTitle || result.title,
+          resolvedMediaUrl: result.resolvedMediaUrl || discovered.mediaUrl,
+          resolvedReferer: result.resolvedReferer || resolvedRef,
+          resolvedOrigin: result.resolvedOrigin || resolvedOrig
         };
       }
     }
@@ -400,36 +480,75 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
   }
 }
 
-export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, origin, userAgent, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {
+export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, origin, userAgent, pageUrl, preferredTitle, isUrlAllowed, onResolved = () => {}, onProgress = () => {}, onTitle = () => {}, command, commandPrefix }) {
   if (!Number.isInteger(fragments) || fragments < 1 || fragments > 4) throw new Error('Video fragment connections must be 1-4');
   const merging = ffmpegAvailable();
   if (videoQuality(quality) !== 'best' && !merging) throw new Error('Quality selection needs FFmpeg. Run npm run setup:ffmpeg');
+
+  const runDownloadEngine = async (targetUrl, headersOpts, outputStem = null) => {
+    let reportedPath;
+    const outputTemplate = outputStem
+      ? `${outputStem} [%(height,format_id|source)s].%(ext)s`
+      : '%(title).140B [%(id)s] [%(height,format_id|source)s].%(ext)s';
+    await runEngine([
+      '--continue', '--no-overwrites', '--newline', '--no-simulate', '--progress', '--windows-filenames',
+      '--concurrent-fragments', String(fragments), '--socket-timeout', '20',
+      '--retries', '3', '--fragment-retries', '3', '--no-skip-unavailable-fragments',
+      '--retry-sleep', 'http:exp=1:8', '--retry-sleep', 'fragment:exp=1:8',
+      '--format', formatSelection(quality, merging),
+      ...(merging ? ['--ffmpeg-location', ffmpegDirectory] : []),
+      '--paths', root,
+      '--output', outputTemplate,
+      '--progress-template', 'download:PD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s',
+      '--print', 'before_dl:PD_TITLE:%(title)j',
+      '--print', 'after_move:PD_FILE:%(filepath)j',
+      ...headersOpts, targetUrl
+    ], { signal, command, commandPrefix, onLine: line => {
+      const progress = /^PD_PROGRESS:(\d+|NA):(\d+|NA):(\d+|NA)/.exec(line);
+      if (progress) onProgress(numberOrNull(progress[1]), numberOrNull(progress[2]) ?? numberOrNull(progress[3]));
+      if (line.startsWith('PD_TITLE:') && !outputStem) {
+        const title = JSON.parse(line.slice('PD_TITLE:'.length));
+        if (typeof title === 'string') onTitle(title);
+      }
+      if (line.startsWith('PD_FILE:')) {
+        const file = JSON.parse(line.slice('PD_FILE:'.length));
+        if (typeof file === 'string') reportedPath = file;
+      }
+    } });
+    return reportedPath;
+  };
+
   let reportedPath;
-  await runEngine([
-    '--continue', '--no-overwrites', '--newline', '--no-simulate', '--progress', '--windows-filenames',
-    '--concurrent-fragments', String(fragments), '--socket-timeout', '20',
-    '--retries', '3', '--fragment-retries', '3', '--no-skip-unavailable-fragments',
-    '--retry-sleep', 'http:exp=1:8', '--retry-sleep', 'fragment:exp=1:8',
-    '--format', formatSelection(quality, merging),
-    ...(merging ? ['--ffmpeg-location', ffmpegDirectory] : []),
-    '--paths', root,
-    '--output', '%(title).140B [%(id)s] [%(height,format_id|source)s].%(ext)s',
-    '--progress-template', 'download:PD_PROGRESS:%(progress.downloaded_bytes)s:%(progress.total_bytes)s:%(progress.total_bytes_estimate)s',
-    '--print', 'before_dl:PD_TITLE:%(title)j',
-    '--print', 'after_move:PD_FILE:%(filepath)j',
-    ...browserHeaders({ referer, origin, userAgent }), url
-  ], { signal, command, commandPrefix, onLine: line => {
-    const progress = /^PD_PROGRESS:(\d+|NA):(\d+|NA):(\d+|NA)/.exec(line);
-    if (progress) onProgress(numberOrNull(progress[1]), numberOrNull(progress[2]) ?? numberOrNull(progress[3]));
-    if (line.startsWith('PD_TITLE:')) {
-      const title = JSON.parse(line.slice('PD_TITLE:'.length));
-      if (typeof title === 'string') onTitle(title);
+  try {
+    reportedPath = await runDownloadEngine(url, browserHeaders({ referer, origin, userAgent, targetUrl: url }), null);
+  } catch (error) {
+    if (command || !/\bHTTP Error 403\b/i.test(error.message) || !/^https?:/i.test(url)) throw error;
+
+    let workingUrl = url;
+    let workingRef = referer;
+    let workingOrig = origin;
+    let readable = await probeStreamReadable(workingUrl, { referer: workingRef, origin: workingOrig, userAgent, isUrlAllowed, signal });
+    if (!readable && pageUrl && /^https?:/i.test(pageUrl) && pageUrl !== workingUrl) {
+      const refreshed = await discoverStreamInHtml(pageUrl, { userAgent, referer: workingRef || pageUrl, isUrlAllowed, signal }).catch(() => null);
+      if (refreshed?.mediaUrl) {
+        workingUrl = refreshed.mediaUrl;
+        workingRef = refreshed.referer || workingRef || pageUrl;
+        workingOrig = refreshed.origin || workingOrig || safeOriginHeader(workingRef);
+        readable = await probeStreamReadable(workingUrl, { referer: workingRef, origin: workingOrig, userAgent, isUrlAllowed, signal });
+        if (readable) onResolved({ mediaUrl: workingUrl, referer: workingRef, origin: workingOrig });
+      }
     }
-    if (line.startsWith('PD_FILE:')) {
-      const file = JSON.parse(line.slice('PD_FILE:'.length));
-      if (typeof file === 'string') reportedPath = file;
+    if (!readable) throw error;
+
+    const relay = await startStreamRelay({ referer: workingRef, origin: workingOrig, userAgent, isUrlAllowed });
+    try {
+      const hint = /\.(?:m3u8)(?:$|[?#])/i.test(workingUrl) ? 'playlist.m3u8' : 'video.mp4';
+      const stem = sanitizeOutputStem(preferredTitle || fallbackTitleFromUrl(pageUrl || workingUrl)) || 'video';
+      reportedPath = await runDownloadEngine(relay.proxyUrl(workingUrl, hint), [], stem);
+    } finally {
+      await relay.close();
     }
-  } });
+  }
   if (!reportedPath) throw new Error('Video engine did not report an output file');
   const output = resolve(root, reportedPath);
   const parent = `${resolve(root)}${sep}`;

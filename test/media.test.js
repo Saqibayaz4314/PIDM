@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../src/server.js';
 import { downloadMedia, discoverStreamInHtml, unpackPackedJs, mediaMode, inspectMedia, qualityChoices, formatSelection, videoQuality, mediaInput, mediaSource } from '../src/media.js';
+import { parseHlsQualities, rewriteM3u8Manifest, inspectHlsStream, startStreamRelay } from '../src/stream-relay.js';
 
 test('website video mode selects extractor without changing direct links', () => {
   assert.equal(mediaMode('https://www.youtube.com/watch?v=example'), 'video');
@@ -229,5 +230,98 @@ test('direct downloads forward Referer, Origin, and User-Agent headers required 
     await app.close();
     await new Promise(r => server.close(r));
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('stream-relay parses HLS qualities, rewrites AES-128 manifests, and enforces token and SSRF checks', async () => {
+  const masterSample = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"\n720/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360\n360/index.m3u8\n';
+  const choices = parseHlsQualities(masterSample);
+  assert.deepEqual(choices.map(c => c.value), ['best', 720, 360]);
+
+  const variantSample = '#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-KEY:METHOD=AES-128,URI="/keys/k.key"\n#EXTINF:10,\nseg01.ts\n';
+  const rewritten = rewriteM3u8Manifest(variantSample, 'https://cdn.example.test/hls/720/index.m3u8', u => `http://127.0.0.1:9999/s/tok?u=${encodeURIComponent(u)}`);
+  assert.match(rewritten, /URI="http:\/\/127\.0\.0\.1:9999\/s\/tok\?u=https%3A%2F%2Fcdn\.example\.test%2Fkeys%2Fk\.key"/);
+  assert.match(rewritten, /http:\/\/127\.0\.0\.1:9999\/s\/tok\?u=https%3A%2F%2Fcdn\.example\.test%2Fhls%2F720%2Fseg01\.ts/);
+
+  const upstream = createServer((req, res) => {
+    if (
+      req.headers.referer !== 'https://embed.example.test/' ||
+      req.headers.origin !== 'https://embed.example.test' ||
+      req.headers['user-agent'] !== 'RelayUA/1.0' ||
+      req.headers['sec-fetch-mode'] !== 'cors'
+    ) {
+      res.writeHead(403);
+      res.end('Forbidden');
+      return;
+    }
+    if (req.url === '/hls/master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720\n/hls/sub.m3u8\n');
+      return;
+    }
+    if (req.url === '/hls/sub.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="/hls/key.bin"\n#EXTINF:5,\n/hls/seg1.jpg\n');
+      return;
+    }
+    if (req.url === '/hls/key.bin') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(Buffer.from('0123456789abcdef'));
+      return;
+    }
+    if (req.url === '/hls/seg1.jpg') {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      res.end(Buffer.from('SEGMENTBYTES'));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(r => upstream.listen(0, '127.0.0.1', r));
+  const uPort = upstream.address().port;
+
+  let allowRemote = true;
+  const relay = await startStreamRelay({
+    referer: 'https://embed.example.test/',
+    origin: 'https://embed.example.test',
+    userAgent: 'RelayUA/1.0',
+    isUrlAllowed: async () => allowRemote
+  });
+
+  try {
+    const hlsInfo = await inspectHlsStream(`http://127.0.0.1:${uPort}/hls/master.m3u8`, {
+      referer: 'https://embed.example.test/',
+      origin: 'https://embed.example.test',
+      userAgent: 'RelayUA/1.0',
+      mergingAvailable: true
+    });
+    assert.deepEqual(hlsInfo.qualities.map(q => q.value), ['best', 720]);
+
+    const proxiedMaster = relay.proxyUrl(`http://127.0.0.1:${uPort}/hls/master.m3u8`, 'master.m3u8');
+    // Missing secret token must be rejected
+    const badTokenUrl = proxiedMaster.replace(/\/s\/[^/]+\//, '/s/wrongtoken/');
+    assert.equal((await fetch(badTokenUrl)).status, 403);
+
+    const mRes = await fetch(proxiedMaster);
+    assert.equal(mRes.status, 200);
+    const mBody = await mRes.text();
+    const proxiedSub = mBody.split('\n').find(l => l.startsWith('http://127.0.0.1:'));
+    assert.ok(proxiedSub, 'Master playlist lines must be rewritten through loopback relay');
+
+    const sRes = await fetch(proxiedSub);
+    assert.equal(sRes.status, 200);
+    const sBody = await sRes.text();
+    const keyLine = sBody.split('\n').find(l => l.startsWith('#EXT-X-KEY'));
+    const segLine = sBody.split('\n').find(l => l.startsWith('http://127.0.0.1:'));
+    assert.match(segLine, /\/seg\.ts\?u=/, 'Disguised .jpg segment must be hinted as .ts for player compatibility');
+    const keyUrl = /URI="([^"]+)"/.exec(keyLine)[1];
+    assert.equal(await (await fetch(keyUrl)).text(), '0123456789abcdef');
+    assert.equal(await (await fetch(segLine)).text(), 'SEGMENTBYTES');
+
+    allowRemote = false;
+    assert.equal((await fetch(proxiedMaster)).status, 403, 'SSRF gate must reject disallowed upstream targets');
+  } finally {
+    await relay.close();
+    await new Promise(r => upstream.close(r));
   }
 });

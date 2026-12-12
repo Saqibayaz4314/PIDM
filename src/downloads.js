@@ -1170,6 +1170,14 @@ export class DownloadManager {
     let lastReceived = 0;
     const runDownload = (targetUrl, ref, orig = job.origin) => downloadMedia(targetUrl, {
       root: directory, signal, quality: job.quality, referer: ref, origin: orig, userAgent: job.userAgent,
+      pageUrl: job.url,
+      preferredTitle: job.name,
+      isUrlAllowed: this.isUrlAllowed,
+      onResolved: resolved => {
+        if (resolved.mediaUrl) job.mediaUrl = resolved.mediaUrl;
+        if (resolved.referer) job.referer = resolved.referer;
+        if (resolved.origin) job.origin = resolved.origin;
+      },
       fragments: Math.min(4, job.segmentsRequested),
       onProgress: (received, total) => {
         if (received !== null && received < lastReceived) lastReceived = 0;
