@@ -412,3 +412,21 @@ test('stream-relay refreshes expired 403 segment tokens mid-stream for multi-hou
     await new Promise(r => cdn.close(r));
   }
 });
+
+test('/api/media/formats returns 422 error details instead of 500 Internal server error on failed inspection', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pidm-formats-err-'));
+  const app = await startServer({ root, dataDir: root, listenPort: 0, allowPrivateUrls: true });
+  try {
+    const res = await fetch(`${app.url}api/media/formats`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Download-Token': app.token },
+      body: JSON.stringify({ url: 'http://127.0.0.1:1/unreachable-video' })
+    });
+    assert.equal(res.status, 422);
+    const body = await res.json();
+    assert.ok(body.error && body.error !== 'Internal server error', `Expected specific inspection error, got: ${body.error}`);
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

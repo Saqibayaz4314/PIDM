@@ -632,12 +632,14 @@ async function openDialog(url, mediaUrl, streamReferer = null, explicitStream = 
   qualityField.append(el('label', '', 'Video quality:'), qualitySelect);
   const connections = el('div', 'pidm-field');
   const connectionSelect = createSelect(Array.from({ length: 8 }, (_, index) => ({ value: index + 1, label: String(index + 1) })), true);
-  connectionSelect.value = '4';
+  connectionSelect.value = result.directFile ? '8' : '4';
   connections.append(el('label', '', 'Connections:'), connectionSelect);
   fields.append(qualityField, connections);
-  const note = el('p', 'pidm-note', result.mergingAvailable
-    ? 'Select a resolution. Audio is merged automatically when the source provides separate streams.'
-    : 'Only combined streams are available until video components are installed in the desktop app.');
+  const note = el('p', 'pidm-note', result.directFile
+    ? 'Direct video file detected. PIDM will download it at full multi-connection speed.'
+    : (result.mergingAvailable
+      ? 'Select a resolution. Audio is merged automatically when the source provides separate streams.'
+      : 'Only combined streams are available until video components are installed in the desktop app.'));
   const actions = actionRow();
   const start = el('button', 'pidm-btn primary', 'Start Download');
   start.type = 'button';

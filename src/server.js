@@ -242,6 +242,9 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           try {
             const formats = await inspecting;
             return send(response, 200, formats);
+          } catch (error) {
+            if (!error.statusCode && error.name !== 'AbortError') error.statusCode = 422;
+            throw error;
           } finally {
             clearTimeout(timeout);
             inspections.delete(controller);

@@ -379,7 +379,7 @@ function sanitizeOutputStem(value) {
     .slice(0, 120);
 }
 
-async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUrlAllowed, signal }) {
+async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUrlAllowed, signal, rangeZero = false }) {
   if (isUrlAllowed && !(await isUrlAllowed(targetUrl).catch(() => false))) return false;
   const response = await fetch(targetUrl, {
     redirect: 'follow',
@@ -387,6 +387,7 @@ async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUr
     headers: {
       'Accept': '*/*',
       'Sec-Fetch-Mode': 'cors',
+      ...(rangeZero ? { 'Range': 'bytes=0-0' } : {}),
       ...(referer ? { 'Referer': referer } : {}),
       ...(origin ? { 'Origin': origin } : {}),
       ...(userAgent ? { 'User-Agent': userAgent } : {})
@@ -394,7 +395,7 @@ async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUr
   }).catch(() => null);
   if (!response) return false;
   await response.body?.cancel().catch(() => {});
-  return response.ok;
+  return response.ok || response.status === 206;
 }
 
 const RELAY_TRIGGER_ERROR = /\bHTTP Error (?:401|403|410)\b|SSLError|EOF occurred in violation of protocol|tlsv1 alert|WRONG_VERSION_NUMBER|UNEXPECTED_EOF_WHILE_READING/i;
@@ -423,6 +424,22 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
     try {
       return await runInspect(targetUrl, ref, orig);
     } catch (err) {
+      if (!command && /\.(?:mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.test(targetUrl)) {
+        const directOk = await probeStreamReadable(targetUrl, {
+          referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, signal, rangeZero: true
+        });
+        if (directOk) {
+          return {
+            title: knownTitle || fallbackTitleFromUrl(input.url),
+            qualities: [{ value: 'best', label: 'Original video file', note: 'Direct multi-segment download' }],
+            mergingAvailable: ffmpegAvailable(),
+            directFile: true,
+            resolvedMediaUrl: targetUrl,
+            resolvedReferer: ref,
+            resolvedOrigin: orig
+          };
+        }
+      }
       if (!command && RELAY_TRIGGER_ERROR.test(err.message) && /\.(?:m3u8)(?:$|[?#])/i.test(targetUrl)) {
         try {
           const hls = await inspectHlsStream(targetUrl, {
