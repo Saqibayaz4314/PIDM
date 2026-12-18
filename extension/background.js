@@ -67,8 +67,9 @@ function classifyMediaStream(url, contentType = '', size = null, resourceType = 
   if (/\.(?:ts|m4s|aac|vtt|srt|ttml|key)$/i.test(pathname)) return null;
   if (/(?:^|\/)(?:seg|chunk|frag)[_-]?\d+|(?:^|\/)init(?:[_-]?\d+)?\.(?:mp4|m4s)$|_h264_\d+_|(?:^|[._-])\d{2,4}x\d{2,4}(?:[._-]|$)/i.test(pathname)) return null;
   if (/mpegurl/i.test(ct) || /\.(?:m3u8)(?:$|[?#])/i.test(url)) {
-    const isMaster = /(?:^|\/)(?:playlist|master|index|manifest)[^/]*\.m3u8$/i.test(pathname) || (size !== null && size > 0 && size < 4096);
-    return { kind: 'hls', priority: isMaster ? 4 : 3, label: isMaster ? 'HLS master (.m3u8)' : 'HLS stream (.m3u8)', ext: 'mp4' };
+    const isMaster = /(?:^|\/)(?:playlist|master|index|manifest|_tpl_)[^/]*\.m3u8$/i.test(pathname) || /\/multi=/i.test(pathname) || (size !== null && size > 0 && size < 4096);
+    const isLowVariant = !isMaster && /(?:^|\/)(?:\d{2,3}x(?:144|240|360)|144p|240p|360p)[^/]*\.m3u8$/i.test(pathname);
+    return { kind: 'hls', priority: isMaster ? 4 : (isLowVariant ? 2 : 3), label: isMaster ? 'HLS master (.m3u8)' : 'HLS stream (.m3u8)', ext: 'mp4' };
   }
   if (ct === 'application/dash+xml' || /\.(?:mpd)(?:$|[?#])/i.test(url)) return { kind: 'dash', priority: 4, label: 'DASH stream (.mpd)', ext: 'mp4' };
   const isVideoMime = /^video\//i.test(ct) || (resourceType === 'media' && ct === 'application/octet-stream');

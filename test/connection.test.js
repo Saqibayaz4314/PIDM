@@ -49,7 +49,40 @@ test('automatic connection is pinned to PIDM and rejects websites, other extensi
 });
 
 test('closed desktop app gives an actionable message without asking for a token', async () => {
-  const connection = createConnection({ request: async () => { throw new TypeError('fetch failed'); }, storage: {} });
+  const connection = createConnection({ request: async () => { throw new TypeError('fetch failed'); }, storage: {}, sendNative: null });
   await assert.rejects(connection.connect(), /Open PIDM/);
   await assert.rejects(connection.connect(), /Open PIDM/);
+});
+
+test('connection auto-launches closed PIDM via native messaging host and retries api call cleanly', async () => {
+  let appRunning = false;
+  let launchCount = 0;
+  const tokenHex = 'b'.repeat(64);
+  const stored = { token: 'a'.repeat(64) };
+
+  const connection = createConnection({
+    storage: {
+      async get() { return { ...stored }; },
+      async set(val) { Object.assign(stored, val); }
+    },
+    sendNative: async (host, msg) => {
+      assert.equal(host, 'com.personaldownloader.pidm');
+      assert.equal(msg.type, 'launch');
+      launchCount++;
+      setTimeout(() => { appRunning = true; }, 100);
+      return { ok: true };
+    },
+    request: async (url) => {
+      if (!appRunning) throw new TypeError('fetch failed');
+      if (url.endsWith('/api/browser/connect')) {
+        return new Response(JSON.stringify({ token: tokenHex }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: 'job-auto-launched' }), { status: 200 });
+    }
+  });
+
+  const result = await connection.api('jobs', { url: 'https://example.test/file.zip' });
+  assert.equal(result.id, 'job-auto-launched');
+  assert.equal(launchCount, 1);
+  assert.equal(stored.token, tokenHex);
 });

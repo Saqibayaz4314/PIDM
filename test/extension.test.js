@@ -861,3 +861,54 @@ test('extension popup displays detected page media streams and triggers 1-click 
   assert.equal(dl.userAgent, 'PopupUA');
   assert.equal(dl.mode, 'video');
 });
+
+test('webRequest sniffer ranks multi-res/_TPL_ masters and higher-res streams above 440x240 low variants', async () => {
+  let messageListener;
+  let headersListener;
+  const script = (await readFile(new URL('../extension/background.js', import.meta.url), 'utf8'))
+    .replace("import { api } from './connection.js';", '');
+  const context = {
+    URL, Date, Set, Map, console,
+    api: async () => ({}),
+    chrome: {
+      runtime: { onInstalled: { addListener() {} }, onMessage: { addListener(fn) { messageListener = fn; } }, openOptionsPage() {} },
+      contextMenus: { create() {}, removeAll(cb) { cb?.(); }, onClicked: { addListener() {} } },
+      action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {}, onClicked: { addListener() {} } },
+      storage: { local: { get: async d => d } },
+      tabs: { create: async () => {}, onRemoved: { addListener() {} } },
+      webRequest: {
+        onBeforeSendHeaders: { addListener() {} },
+        onHeadersReceived: { addListener(fn) { headersListener = fn; } }
+      }
+    }
+  };
+  runInNewContext(script, context);
+
+  headersListener({
+    requestId: 'r-240',
+    tabId: 88,
+    statusCode: 200,
+    url: 'https://xvacdn77.example.test/hls/440x240.mp4.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }, { name: 'Content-Length', value: '8000' }]
+  });
+  headersListener({
+    requestId: 'r-720',
+    tabId: 88,
+    statusCode: 200,
+    url: 'https://xvacdn77.example.test/hls/1280x720.mp4.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }, { name: 'Content-Length', value: '8000' }]
+  });
+  headersListener({
+    requestId: 'r-tpl',
+    tabId: 88,
+    statusCode: 200,
+    url: 'https://xvacdn77.example.test/hls/multi=440x240:240p:,1280x720:720p:/_TPL_.mp4.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }, { name: 'Content-Length', value: '12000' }]
+  });
+
+  const media = await new Promise(resolve => messageListener({ type: 'get-tab-media', tabId: 88 }, {}, resolve));
+  assert.equal(media.streams.length, 3);
+  assert.match(media.streams[0].url, /_TPL_\.mp4\.m3u8/);
+  assert.match(media.streams[1].url, /1280x720\.mp4\.m3u8/);
+  assert.match(media.streams[2].url, /440x240\.mp4\.m3u8/);
+});

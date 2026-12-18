@@ -42,20 +42,24 @@ async function queryDesktop(path, options = {}) {
 }
 
 function launchDesktop() {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
   const possiblePaths = [
+    join(__dirname, '..', '..', '..', 'PIDM.exe'),
+    join(process.env.LOCALAPPDATA || '', 'Programs', 'PIDM', 'PIDM.exe'),
     join(__dirname, '..', 'release', 'win-unpacked', 'PIDM.exe'),
     join(__dirname, '..', '..', 'PIDM.exe'),
     join(__dirname, '..', 'PIDM.exe')
   ];
   for (const exe of possiblePaths) {
-    if (existsSync(exe)) {
-      spawn(exe, [], { detached: true, stdio: 'ignore' }).unref();
+    if (exe && existsSync(exe)) {
+      spawn(exe, [], { detached: true, stdio: 'ignore', env }).unref();
       return true;
     }
   }
   // Dev mode fallback
   try {
-    spawn('npx.cmd', ['electron', '.'], { cwd: join(__dirname, '..'), detached: true, stdio: 'ignore' }).unref();
+    spawn('npx.cmd', ['electron', '.'], { cwd: join(__dirname, '..'), detached: true, stdio: 'ignore', env }).unref();
     return true;
   } catch {}
   return false;
@@ -95,8 +99,13 @@ process.stdin.on('data', async chunk => {
         const stats = await queryDesktop('stats');
         sendNativeMessage({ ok: stats.ok, running: stats.ok, stats: stats.data });
       } else if (message.type === 'launch') {
-        const launched = launchDesktop();
-        sendNativeMessage({ ok: launched, message: launched ? 'PIDM launched' : 'Could not find PIDM executable' });
+        const already = await queryDesktop('stats').catch(() => null);
+        if (already?.ok) {
+          sendNativeMessage({ ok: true, alreadyRunning: true, message: 'PIDM is already running' });
+        } else {
+          const launched = launchDesktop();
+          sendNativeMessage({ ok: launched, message: launched ? 'PIDM launched' : 'Could not find PIDM executable' });
+        }
       } else if (message.type === 'open-manager') {
         const result = await queryDesktop('browser/open-manager', { method: 'POST' });
         if (!result.ok) launchDesktop();
