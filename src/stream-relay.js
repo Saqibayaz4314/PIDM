@@ -52,11 +52,12 @@ export function rewriteM3u8Manifest(text, baseUrl, makeProxyUrl) {
     const trimmed = line.trim();
     if (!trimmed) return line;
     if (trimmed.startsWith('#')) {
+      const uriFallback = /^#EXT-X-MAP\b/i.test(trimmed) ? 'init.mp4' : 'chunk.key';
       return line.replace(/\bURI=(["'])([^"']+)\1/gi, (full, quote, rawUri) => {
         try {
           const resolved = new URL(rawUri, baseUrl);
           if (!['http:', 'https:'].includes(resolved.protocol)) return full;
-          return `URI=${quote}${makeProxyUrl(resolved.href, 'chunk.key')}${quote}`;
+          return `URI=${quote}${makeProxyUrl(resolved.href, uriFallback)}${quote}`;
         } catch {
           return full;
         }

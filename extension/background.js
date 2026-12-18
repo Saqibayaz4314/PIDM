@@ -165,9 +165,19 @@ if (chrome.webRequest?.onHeadersReceived) {
   );
 }
 
-if (chrome.webNavigation?.onBeforeNavigate) {
-  chrome.webNavigation.onBeforeNavigate.addListener(details => {
-    if (details.frameId === 0) tabMedia.delete(details.tabId);
+if (chrome.webRequest?.onBeforeRequest) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    details => {
+      if (details.tabId >= 0 && details.type === 'main_frame' && details.frameId === 0) {
+        tabMedia.delete(details.tabId);
+      }
+    },
+    { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] }
+  );
+}
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (changeInfo.status === 'loading' && changeInfo.url) tabMedia.delete(tabId);
   });
 }
 if (chrome.tabs?.onRemoved) {

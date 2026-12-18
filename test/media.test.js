@@ -402,6 +402,11 @@ test('stream-relay refreshes expired 403 segment tokens mid-stream for multi-hou
     assert.equal(cachedRes.status, 200);
     assert.equal(await cachedRes.text(), 'FRESH_SEGMENT_DATA');
     assert.equal(refreshes, 1);
+
+    // #EXT-X-MAP extensionless init segment preserves init.mp4 hint for fMP4/AV1 HLS streams
+    const fmp4Manifest = '#EXTM3U\n#EXT-X-MAP:URI="/hls/init_header"\n#EXTINF:6,\n/hls/seg1.m4s\n';
+    const rewrittenFmp4 = rewriteM3u8Manifest(fmp4Manifest, 'https://cdn.example.test/hls/240p.m3u8', (u, fb) => `http://127.0.0.1:1/${fb}?u=${encodeURIComponent(u)}`);
+    assert.match(rewrittenFmp4, /URI="http:\/\/127\.0\.0\.1:1\/init\.mp4\?/);
   } finally {
     await relay.close();
     await new Promise(r => cdn.close(r));

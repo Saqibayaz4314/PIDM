@@ -397,6 +397,8 @@ async function probeStreamReadable(targetUrl, { referer, origin, userAgent, isUr
   return response.ok;
 }
 
+const RELAY_TRIGGER_ERROR = /\bHTTP Error (?:401|403|410)\b|SSLError|EOF occurred in violation of protocol|tlsv1 alert|WRONG_VERSION_NUMBER|UNEXPECTED_EOF_WHILE_READING/i;
+
 export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, isUrlAllowed, signal = AbortSignal.timeout(45000), command, commandPrefix } = {}) {
   const input = mediaInput(url, { mediaUrl, userAgent, referer, origin });
   const source = mediaSource(input);
@@ -421,7 +423,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
     try {
       return await runInspect(targetUrl, ref, orig);
     } catch (err) {
-      if (!command && /\bHTTP Error 403\b/i.test(err.message) && /\.(?:m3u8)(?:$|[?#])/i.test(targetUrl)) {
+      if (!command && RELAY_TRIGGER_ERROR.test(err.message) && /\.(?:m3u8)(?:$|[?#])/i.test(targetUrl)) {
         try {
           const hls = await inspectHlsStream(targetUrl, {
             referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, mergingAvailable: ffmpegAvailable(), signal
@@ -434,7 +436,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
             resolvedOrigin: orig
           };
         } catch (hlsErr) {
-          if (hlsErr.statusCode === 403 && input.url !== targetUrl && /^https?:/i.test(input.url)) {
+          if ((hlsErr.statusCode === 403 || hlsErr.statusCode === 410) && input.url !== targetUrl && /^https?:/i.test(input.url)) {
             const refreshed = await discoverStreamInHtml(input.url, { userAgent: input.userAgent, referer: input.referer, isUrlAllowed, signal }).catch(() => null);
             if (refreshed?.mediaUrl) {
               const rRef = refreshed.referer || input.referer || input.url;
@@ -523,7 +525,7 @@ export async function downloadMedia(url, { root, signal, quality = 'best', fragm
   try {
     reportedPath = await runDownloadEngine(url, browserHeaders({ referer, origin, userAgent, targetUrl: url }), null);
   } catch (error) {
-    if (command || !/\bHTTP Error 403\b/i.test(error.message) || !/^https?:/i.test(url)) throw error;
+    if (command || !RELAY_TRIGGER_ERROR.test(error.message) || !/^https?:/i.test(url)) throw error;
 
     let workingUrl = url;
     let workingRef = referer;

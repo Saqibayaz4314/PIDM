@@ -912,3 +912,42 @@ test('webRequest sniffer ranks multi-res/_TPL_ masters and higher-res streams ab
   assert.match(media.streams[1].url, /1280x720\.mp4\.m3u8/);
   assert.match(media.streams[2].url, /440x240\.mp4\.m3u8/);
 });
+
+test('main_frame navigation clears stale tabMedia so expired 410 stream URLs are evicted on reload', async () => {
+  let messageListener;
+  let beforeRequestListener;
+  let headersListener;
+  const script = (await readFile(new URL('../extension/background.js', import.meta.url), 'utf8'))
+    .replace("import { api } from './connection.js';", '');
+  const context = {
+    URL, Date, Set, Map, console,
+    api: async () => ({}),
+    chrome: {
+      runtime: { onInstalled: { addListener() {} }, onMessage: { addListener(fn) { messageListener = fn; } }, openOptionsPage() {} },
+      contextMenus: { create() {}, removeAll(cb) { cb?.(); }, onClicked: { addListener() {} } },
+      action: { setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {}, onClicked: { addListener() {} } },
+      storage: { local: { get: async d => d } },
+      tabs: { create: async () => {}, onRemoved: { addListener() {} } },
+      webRequest: {
+        onBeforeRequest: { addListener(fn) { beforeRequestListener = fn; } },
+        onBeforeSendHeaders: { addListener() {} },
+        onHeadersReceived: { addListener(fn) { headersListener = fn; } }
+      }
+    }
+  };
+  runInNewContext(script, context);
+
+  headersListener({
+    requestId: 'old-1',
+    tabId: 55,
+    statusCode: 200,
+    url: 'https://cdn.example.test/old/master.m3u8',
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }]
+  });
+  let media = await new Promise(resolve => messageListener({ type: 'get-tab-media', tabId: 55 }, {}, resolve));
+  assert.equal(media.streams.length, 1);
+
+  beforeRequestListener({ tabId: 55, type: 'main_frame', frameId: 0, url: 'https://example.test/new-video' });
+  media = await new Promise(resolve => messageListener({ type: 'get-tab-media', tabId: 55 }, {}, resolve));
+  assert.equal(media.streams.length, 0);
+});
