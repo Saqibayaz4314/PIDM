@@ -372,16 +372,11 @@
           <label class="option-check"><input type="checkbox" id="set-launch-at-login"><span>Start with Windows</span></label>
           <label class="option-check"><input type="checkbox" id="set-start-minimized"><span>Minimize to system tray</span></label>
           <label class="option-check"><input type="checkbox" id="set-close-to-tray"><span>Close to tray</span></label>
-          <label class="option-check"><input type="checkbox" id="set-show-panel" checked><span>Show download panel</span></label>
           <label class="option-check"><input type="checkbox" id="set-notifications-gen" checked><span>Enable notifications</span></label>
-          <label class="option-check"><input type="checkbox" id="set-check-updates" checked><span>Check for updates automatically</span></label>
           <div class="settings-row mt-14">
             <label class="option-label" for="set-language">Language:</label>
-            <select id="set-language" class="input width-150">
+            <select id="set-language" class="input width-150" disabled title="Additional translations are not yet included">
               <option value="en" selected>English</option>
-              <option value="es">Español</option>
-              <option value="fr">Français</option>
-              <option value="de">Deutsch</option>
             </select>
           </div>
           <h3 class="settings-heading">Behavior</h3>
@@ -607,6 +602,18 @@
   </aside>
 
   <div id="context-menu" class="context-menu" hidden></div>
+  <dialog id="confirm-dialog" class="dialog confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="dialog-heading">
+      <div><span class="dialog-kicker">PIDM</span><h2 id="confirm-title"></h2></div>
+      <button class="icon-button" id="close-confirm" type="button" aria-label="Close" title="Close"><svg class="icon"><use href="/icons.svg#close"/></svg></button>
+    </div>
+    <div class="dialog-body"><p id="confirm-message"></p></div>
+    <div class="dialog-actions">
+      <button class="button secondary" id="cancel-confirm" type="button" autofocus>Cancel</button>
+      <button class="button danger" id="confirm-accept" type="button">Confirm</button>
+    </div>
+  </dialog>
+
   <dialog id="prompt-dialog" class="dialog prompt-dialog">
     <div class="dialog-heading"><div><span class="dialog-kicker">PIDM</span><h2 id="prompt-title">Enter a name</h2></div><button class="icon-button" id="close-prompt" type="button" title="Close" aria-label="Close"><svg class="icon"><use href="/icons.svg#close"/></svg></button></div>
     <div class="dialog-body"><input id="prompt-input" class="input" autocomplete="off" spellcheck="false"><p class="dialog-status" id="prompt-status" role="status"></p></div>

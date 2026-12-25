@@ -124,15 +124,22 @@ For YouTube, use a watch, Shorts, live-video or embed URL. A homepage, channel p
 - Files retain the source codecs and may use MP4, WebM or MKV containers.
 - During a video download, the byte count can describe the current video or audio stream. Estimated totals may change and are not a guaranteed final merged file size.
 
+## Troubleshooting transfer sources
+
+- For a public HLS stream, use Automatic or Video mode. If a signed playlist expires, reopen its source page and capture a fresh link. A login page is not a video or dataset file. The browser extension does not transfer session cookies.
+- For datasets, use the provider's direct file URL. The downloader follows redirects and can fall back to a full stream when a range probe is rejected. A server without byte ranges may require restarting from zero.
+- For BitTorrent, use a v1 or hybrid magnet, a local .torrent file up to 10 MiB, or a direct metadata URL. PIDM uses bundled aria2, independently of any installed torrent client. Magnet metadata requires reachable peers. File availability depends on the swarm or web seeds. Existing directories are preserved when a torrent has the same name.
+- Only download content you have permission to access. Encrypted commercial streams requiring DRM and sign-in-only sessions are outside this workflow.
+
+Run `node --test test/platforms.test.js test/webseed.test.js` for the local routing, tracker, peer and web-seed checks. These tests use generated files on loopback.
+
 ## Files, history and resume
 
-Downloads and history are stored in:
+The default Windows download folder is `%USERPROFILE%\Downloads\Personal Downloader\`. The desktop app keeps history, settings, its pairing token and temporary parts in `%APPDATA%\personal-downloader\`. Changing the destination leaves that profile in place. The standalone browser server keeps state with its downloads by default.
 
-```text
-%USERPROFILE%\Downloads\Personal Downloader\
-```
+Legacy profile files are copied without overwriting existing desktop state. Original files remain in place. Treat both locations as private because URLs and pairing tokens may contain sensitive values.
 
-The folder keeps its earlier name to preserve existing downloads. `downloads.json` stores job history. `.parts/` holds positioned file staging data and isolated per-job video working directories. Removing a job clears its owned temporary data; completed files remain.
+The optional Python engine reuses completed segments only when source validators and the saved segment hashes match. Older partial files without a verified segment map restart from zero.
 
 New direct transfers write disjoint ranges into one staging file and publish it without a second full-file merge copy on filesystems supporting hard links. Other supported filesystems use an exclusive copy fallback. Byte offsets are checkpointed only after syncing their data. A crash can require re-downloading bytes written after the most recent checkpoint; graceful Pause/Exit saves the current prefixes after all writers stop.
 
@@ -331,9 +338,11 @@ The app listens on loopback, uses local API authentication internally, and requi
 
 The extension sends the requested page URL and, when exposed by a player, its HTTP media URL and browser user agent to the local app. Browser cookies are not copied. Source URLs are then requested from the relevant websites by the downloader.
 
-When clipboard watching is on, the desktop app reads the clipboard text every 1.5 seconds and only reacts to http(s) links; nothing is sent anywhere — the link is offered locally as a download suggestion. Watching can be turned off in Settings.
+When clipboard watching is on, the desktop app reads the clipboard text every 1.5 seconds and recognizes HTTP, HTTPS, FTP, FTPS and magnet links; nothing is sent anywhere — the link is offered locally as a download suggestion. Watching can be turned off in Settings.
 
-DRM removal, automatic browser-wide download interception, cookie import, guaranteed access to authenticated streams, macOS/Linux packaging and automatic updates are not implemented. Website changes can break extraction independently of PIDM releases. Download only content you are permitted to save.
+The extension can intercept supported browser downloads. If the desktop app rejects an automatic submission or the confirmation dialog cannot be opened, the browser keeps the download.
+
+DRM removal, cookie import, guaranteed access to authenticated streams, macOS/Linux packaging and automatic updates are not implemented. Website changes can break extraction independently of PIDM releases. Download only content you are permitted to save.
 
 ## Contributing
 

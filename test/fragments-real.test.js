@@ -12,7 +12,7 @@ import { downloadMedia } from '../src/media.js';
 const execute = promisify(execFile);
 const binary = fileURLToPath(new URL('../bin/ffmpeg-9.0.2-essentials_build/bin/', import.meta.url));
 
-test('real HLS fragments run concurrently, retain audio and fail rather than skip missing fragments', { skip: !process.env.TEST_REAL_MEDIA, timeout: 60000 }, async () => {
+test('real HLS fragments run concurrently, retain audio and fail rather than skip missing fragments', { skip: !process.env.TEST_REAL_MEDIA, timeout: 150000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pidm-hls-'));
   let active = 0, peak = 0, missing = false;
   const payloads = new Map();
@@ -38,7 +38,9 @@ test('real HLS fragments run concurrently, retain audio and fail rather than ski
     assert.ok(streams.some(stream => stream.codec_type === 'video'));
     assert.ok(streams.some(stream => stream.codec_type === 'audio'));
     missing = true;
-    await assert.rejects(downloadMedia(url, { root: join(root, 'broken'), signal: AbortSignal.timeout(20000), fragments: 3 }), /fragment|404|unable/i);
+    // Eight production fragment backoffs (1, 2, 4, then five 8s waits)
+    // exceed the 20s success deadline. Assert the real missing-fragment error.
+    await assert.rejects(downloadMedia(url, { root: join(root, 'broken'), signal: AbortSignal.timeout(100000), fragments: 3 }), /fragment|404|unable/i);
   } finally {
     for (const timer of timers) clearTimeout(timer);
     source.closeAllConnections();

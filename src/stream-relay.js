@@ -3,9 +3,42 @@ import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { qualityChoices } from './media.js';
 
+async function readPlaylist(response) {
+  const limit = 4 * 1024 * 1024;
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('Stream manifest exceeded 4 MiB');
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body || []) {
+    length += chunk.length;
+    if (length > limit) throw new Error('Stream manifest exceeded 4 MiB');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+}
+
+async function fetchStream(url, headers, signal, isUrlAllowed) {
+  let current = new URL(url);
+  for (let redirects = 0; redirects <= 8; redirects++) {
+    if (!['http:', 'https:'].includes(current.protocol) ||
+        (isUrlAllowed && !(await isUrlAllowed(current.href)))) {
+      throw new Error('URL is not publicly reachable');
+    }
+    const response = await fetch(current.href, { redirect: 'manual', signal, headers });
+    const location = response.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
+    await response.body?.cancel().catch(() => {});
+    current = new URL(location, current);
+  }
+  throw new Error('Too many stream redirects');
+}
+
 function cleanUpstreamHeaders({ referer, origin, userAgent, range }) {
   return {
     'Accept': '*/*',
+    'Accept-Encoding': 'identity',
     'Sec-Fetch-Mode': 'cors',
     ...(referer ? { 'Referer': referer } : {}),
     ...(origin ? { 'Origin': origin } : {}),
@@ -48,11 +81,15 @@ export function parseHlsQualities(m3u8Text) {
 
 export function rewriteM3u8Manifest(text, baseUrl, makeProxyUrl) {
   const lines = String(text || '').split(/\r?\n/);
+  let variant = false;
   return lines.map(line => {
     const trimmed = line.trim();
     if (!trimmed) return line;
     if (trimmed.startsWith('#')) {
-      const uriFallback = /^#EXT-X-MAP\b/i.test(trimmed) ? 'init.mp4' : 'chunk.key';
+      if (/^#EXT-X-STREAM-INF:/i.test(trimmed)) variant = true;
+      const uriFallback = /^#EXT-X-MAP:/i.test(trimmed) ? 'init.mp4'
+        : /^#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT):/i.test(trimmed) ? 'playlist.m3u8'
+          : /^#EXT-X-(?:PART|PRELOAD-HINT):/i.test(trimmed) ? 'seg.m4s' : 'chunk.key';
       return line.replace(/\bURI=(["'])([^"']+)\1/gi, (full, quote, rawUri) => {
         try {
           const resolved = new URL(rawUri, baseUrl);
@@ -66,7 +103,9 @@ export function rewriteM3u8Manifest(text, baseUrl, makeProxyUrl) {
     try {
       const resolved = new URL(trimmed, baseUrl);
       if (!['http:', 'https:'].includes(resolved.protocol)) return line;
-      const hint = /\.m3u8(?:$|[?#])/i.test(resolved.href) ? 'playlist.m3u8' : 'seg.ts';
+      const isVariant = variant;
+      variant = false;
+      const hint = isVariant || /\.m3u8(?:$|[?#])/i.test(resolved.href) ? 'playlist.m3u8' : 'seg.ts';
       return makeProxyUrl(resolved.href, hint);
     } catch {
       return line;
@@ -80,30 +119,21 @@ export async function inspectHlsStream(url, { referer, origin, userAgent, signal
   if (isUrlAllowed && !(await isUrlAllowed(parsed.href).catch(() => false))) {
     throw new Error('URL is not publicly reachable');
   }
-  const response = await fetch(parsed.href, {
-    redirect: 'follow',
-    signal,
-    headers: cleanUpstreamHeaders({ referer, origin, userAgent })
-  });
-  if (isUrlAllowed && response.url && !(await isUrlAllowed(response.url).catch(() => false))) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error('URL is not publicly reachable');
-  }
+  const response = await fetchStream(parsed.href, cleanUpstreamHeaders({ referer, origin, userAgent }), signal, isUrlAllowed);
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     const error = new Error(`HTTP Error ${response.status}`);
     error.statusCode = response.status;
     throw error;
   }
-  const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > 4 * 1024 * 1024) throw new Error('Stream manifest exceeded 4 MiB');
-  const text = Buffer.from(buffer).toString('utf8');
+  const text = await readPlaylist(response);
   if (!text.trimStart().startsWith('#EXTM3U')) {
     throw new Error('Stream response is not a valid HLS playlist');
   }
   return {
     title: null,
     qualities: parseHlsQualities(text),
+    hls: true,
     mergingAvailable
   };
 }
@@ -152,11 +182,21 @@ export function extractManifestResourceUrls(m3u8Text, baseUrl) {
   return urls;
 }
 
-export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowed, refreshStream } = {}) {
+export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowed, refreshStream, signal } = {}) {
+  signal?.throwIfAborted();
   const secret = randomBytes(24).toString('hex');
   const prefix = `/s/${secret}/`;
   const activeSockets = new Set();
+  const lifetime = new AbortController();
+  let closing;
   const tokenMap = new Map();
+  // Query values can identify the actual segment. Only match unambiguous
+  // refreshed resources, and never substitute across origins.
+  const resourceKey = url => {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  };
+  const replacements = new Map();
   let currentRef = referer;
   let currentOrigin = origin;
   let cooldownUntil = 0;
@@ -166,8 +206,9 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
   const indexManifestUrls = (m3u8Text, baseUrl) => {
     for (const fullUrl of extractManifestResourceUrls(m3u8Text, baseUrl)) {
       try {
-        const pathname = new URL(fullUrl).pathname;
-        tokenMap.set(pathname, fullUrl);
+        const pathname = resourceKey(fullUrl);
+        if (!tokenMap.has(pathname)) tokenMap.set(pathname, fullUrl);
+        else if (tokenMap.get(pathname) !== fullUrl) tokenMap.set(pathname, null);
         if (tokenMap.size > 10000) tokenMap.delete(tokenMap.keys().next().value);
       } catch {}
     }
@@ -176,7 +217,11 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
   const tryRefreshTokens = async (failedUrl, signal) => {
     if (typeof refreshStream !== 'function') return null;
     if (!refreshPromise) {
-      if (Date.now() - lastRefreshAt < 15000) return null;
+      if (Date.now() - lastRefreshAt < 15000) {
+        const cached = tokenMap.get(resourceKey(failedUrl));
+        return cached && cached !== failedUrl ? cached : null;
+      }
+      lastRefreshAt = Date.now();
       refreshPromise = (async () => {
         try {
           const refreshed = await refreshStream({ signal });
@@ -184,17 +229,21 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
           if (refreshed.referer) currentRef = refreshed.referer;
           if (refreshed.origin) currentOrigin = refreshed.origin;
           const headers = cleanUpstreamHeaders({ referer: currentRef, origin: currentOrigin, userAgent });
-          const masterRes = await fetch(refreshed.mediaUrl, { redirect: 'follow', signal, headers });
+          const masterRes = await fetchStream(refreshed.mediaUrl, headers, signal, isUrlAllowed);
           if (!masterRes.ok) { await masterRes.body?.cancel().catch(() => {}); return; }
-          const masterText = await masterRes.text();
+          const masterText = await readPlaylist(masterRes);
+          tokenMap.clear();
+          replacements.clear();
           const masterBase = masterRes.url || refreshed.mediaUrl;
+          if (!masterText.trimStart().startsWith('#EXTM3U')) return;
+          tokenMap.set(resourceKey(refreshed.mediaUrl), refreshed.mediaUrl);
           indexManifestUrls(masterText, masterBase);
           const variants = parseVariantUrls(masterText, masterBase);
           for (const variant of variants.slice(0, 4)) {
             if (isUrlAllowed && !(await isUrlAllowed(variant.url).catch(() => false))) continue;
-            const vRes = await fetch(variant.url, { redirect: 'follow', signal, headers });
+            const vRes = await fetchStream(variant.url, headers, signal, isUrlAllowed);
             if (!vRes.ok) { await vRes.body?.cancel().catch(() => {}); continue; }
-            const vText = await vRes.text();
+            const vText = await readPlaylist(vRes);
             indexManifestUrls(vText, vRes.url || variant.url);
           }
           lastRefreshAt = Date.now();
@@ -205,7 +254,7 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
     }
     await refreshPromise.catch(() => {});
     try {
-      const latest = tokenMap.get(new URL(failedUrl).pathname);
+      const latest = tokenMap.get(resourceKey(failedUrl));
       return latest && latest !== failedUrl ? latest : null;
     } catch {
       return null;
@@ -255,7 +304,7 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
         return;
       }
       try {
-        const cachedFresh = tokenMap.get(new URL(targetUrl).pathname);
+        const cachedFresh = replacements.get(targetUrl);
         if (cachedFresh) targetUrl = cachedFresh;
       } catch {}
       if (isUrlAllowed && !(await isUrlAllowed(targetUrl).catch(() => false))) {
@@ -264,15 +313,16 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
         return;
       }
 
-      const abort = new AbortController();
-      res.once('close', () => { if (!res.writableEnded) abort.abort(); });
+      const requester = new AbortController();
+      const requestSignal = AbortSignal.any([requester.signal, lifetime.signal]);
+      res.once('close', () => { if (!res.writableEnded) requester.abort(); });
 
       let upstream;
       let refreshedOnce = false;
       for (let attempt = 0; attempt < 5; attempt++) {
         const waitCooldown = cooldownUntil - Date.now();
-        if (waitCooldown > 0) await sleepAbort(waitCooldown, abort.signal);
-        if (abort.signal.aborted) return;
+        if (waitCooldown > 0) await sleepAbort(waitCooldown, requestSignal);
+        if (requestSignal.aborted) return;
 
         const headers = cleanUpstreamHeaders({
           referer: currentRef,
@@ -282,18 +332,20 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
         });
 
         try {
-          upstream = await fetch(targetUrl, { redirect: 'follow', signal: abort.signal, headers });
+          upstream = await fetchStream(targetUrl, headers, AbortSignal.any([requestSignal, AbortSignal.timeout(60000)]), isUrlAllowed);
         } catch (err) {
-          if (abort.signal.aborted || attempt === 4) throw err;
-          await sleepAbort(1000 * (attempt + 1), abort.signal);
+          if (requestSignal.aborted || attempt === 4) throw err;
+          await sleepAbort(1000 * (attempt + 1), requestSignal);
           continue;
         }
 
         if ((upstream.status === 403 || upstream.status === 410) && !refreshedOnce && typeof refreshStream === 'function') {
           refreshedOnce = true;
           await upstream.body?.cancel().catch(() => {});
-          const freshUrl = await tryRefreshTokens(targetUrl, abort.signal);
+          const freshUrl = await tryRefreshTokens(targetUrl, requestSignal);
           if (freshUrl && (!isUrlAllowed || (await isUrlAllowed(freshUrl).catch(() => false)))) {
+            if (replacements.size >= 10000) replacements.delete(replacements.keys().next().value);
+            replacements.set(targetUrl, freshUrl);
             targetUrl = freshUrl;
             continue;
           }
@@ -306,7 +358,7 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
           const delay = retryDelayMs(upstream, attempt);
           await upstream.body?.cancel().catch(() => {});
           if (upstream.status === 429) cooldownUntil = Math.max(cooldownUntil, Date.now() + delay);
-          await sleepAbort(delay, abort.signal);
+          await sleepAbort(delay, requestSignal);
           continue;
         }
         break;
@@ -326,16 +378,16 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
       }
 
       const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      const isPlaylist = /mpegurl/i.test(contentType) || /\.m3u8(?:$|[?#])/i.test(upstream.url || targetUrl);
+      const isPlaylist = /\.m3u8$/i.test(parsedReq.pathname) || /mpegurl/i.test(contentType) || /\.m3u8(?:$|[?#])/i.test(upstream.url || targetUrl);
 
       if (upstream.ok && isPlaylist) {
-        const text = await upstream.text();
-        if (text.trimStart().startsWith('#EXTM3U')) {
-          indexManifestUrls(text, upstream.url || targetUrl);
+        const text = await readPlaylist(upstream);
+        if (!text.trimStart().startsWith('#EXTM3U')) {
+          res.writeHead(422);
+          res.end('Expected an HLS playlist. Refresh the source page and try again.');
+          return;
         }
-        const rewritten = text.trimStart().startsWith('#EXTM3U')
-          ? rewriteM3u8Manifest(text, upstream.url || targetUrl, makeProxyUrl)
-          : text;
+        const rewritten = rewriteM3u8Manifest(text, upstream.url || targetUrl, makeProxyUrl);
         const body = Buffer.from(rewritten, 'utf8');
         res.writeHead(upstream.status, {
           'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
@@ -347,7 +399,7 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
       }
 
       const outHeaders = { 'Content-Type': contentType, 'Cache-Control': 'no-store' };
-      const len = upstream.headers.get('content-length');
+      const len = upstream.headers.has('content-encoding') ? null : upstream.headers.get('content-length');
       const contentRange = upstream.headers.get('content-range');
       const acceptRanges = upstream.headers.get('accept-ranges');
       if (len) outHeaders['Content-Length'] = len;
@@ -360,7 +412,7 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
         return;
       }
       const nodeStream = Readable.fromWeb(upstream.body);
-      nodeStream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
+      nodeStream.on('error', () => res.destroy());
       nodeStream.pipe(res);
     } catch {
       if (!res.headersSent) res.writeHead(502);
@@ -386,12 +438,20 @@ export async function startStreamRelay({ referer, origin, userAgent, isUrlAllowe
     return `http://127.0.0.1:${basePort}${prefix}${file}?u=${enc}`;
   }
 
-  return {
-    proxyUrl: makeProxyUrl,
-    async close() {
+  function close() {
+    if (!closing) {
+      signal?.removeEventListener('abort', close);
+      lifetime.abort();
+      closing = new Promise(resolve => server.close(() => resolve()));
       for (const socket of activeSockets) socket.destroy();
       activeSockets.clear();
-      await new Promise(resolve => server.close(() => resolve()));
     }
-  };
+    return closing;
+  }
+  if (signal?.aborted) {
+    await close();
+    signal.throwIfAborted();
+  }
+  signal?.addEventListener('abort', close, { once: true });
+  return { proxyUrl: makeProxyUrl, close };
 }

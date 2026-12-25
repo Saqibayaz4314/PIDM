@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -36,6 +39,8 @@ jobs:
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-ffmpeg.ps1
       - run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/install-aria2.ps1
       - run: npm test
+        env:
+          TEST_REAL_MEDIA: "1"
       - run: npm run test:ui
 
   build:

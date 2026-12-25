@@ -30,9 +30,11 @@ let anchorIndex = -1;
 let lastVisible = [];
 let inspectedUrl = null;
 let inspectedMediaUrl = null;
+let inspectedSource = null;
 let inspection;
 let probeController = null;
 let refreshing = false;
+let refreshRequested = false;
 let updateAvailable = false;
 let updateLatest = '';
 let suppressSortClick = false;
@@ -198,7 +200,7 @@ function toast(message, { tone = 'info', title = '', actions = [], sticky = fals
       button.textContent = action.label;
       button.addEventListener('click', () => {
         dismiss();
-        void action.run().catch(error => toast(error.message, { tone: 'error' }));
+        void Promise.resolve().then(() => action.run()).catch(error => toast(error.message, { tone: 'error' }));
       });
       row.append(button);
     }
@@ -209,22 +211,60 @@ function toast(message, { tone = 'info', title = '', actions = [], sticky = fals
   close.classList.add('toast-close');
   close.addEventListener('click', dismiss);
   item.append(close);
+  placeToasts();
   toastsElement.append(item);
   let timer = null;
   function dismiss() {
     if (item.dataset.dismissed) return;
     item.dataset.dismissed = 'true';
     clearTimeout(timer);
-    item.classList.add('leaving');
-    item.addEventListener('animationend', () => item.remove(), { once: true });
-    setTimeout(() => item.remove(), 1500);
+    item.remove();
   }
-  const duration = Number(settings.preferences?.toastDuration);
+  const duration = Number(settings.preferences?.toastDuration ?? 6);
   if (!sticky && duration > 0) timer = setTimeout(dismiss, duration * 1000);
   return dismiss;
 }
-function confirmToast(message, title, { label = 'Confirm', run }) {
-  toast(message, { tone: 'warning', title, sticky: true, actions: [{ label, tone: 'primary', run }] });
+const confirmation = $('#confirm-dialog');
+let pendingConfirmation = null;
+
+function confirmAction(message, title, { label = 'Confirm', run }) {
+  if (confirmation.open) return;
+  const owner = document.activeElement?.closest('dialog[open]') || $('dialog[open]');
+  $('#confirm-title').textContent = title;
+  $('#confirm-message').textContent = message;
+  const accept = $('#confirm-accept');
+  accept.textContent = label;
+  accept.className = label.startsWith('Pause') ? 'button primary' : 'button danger';
+  pendingConfirmation = { run, owner };
+  confirmation.showModal();
+}
+function finishConfirmation(accepted) {
+  if (!confirmation.open) return;
+  const request = pendingConfirmation;
+  pendingConfirmation = null;
+  confirmation.close();
+  if (!accepted || !request || (request.owner && !request.owner.open)) return;
+  void Promise.resolve().then(request.run).catch(error => toast(error.message, { tone: 'error' }));
+}
+$('#confirm-accept').addEventListener('click', () => finishConfirmation(true));
+$('#close-confirm').addEventListener('click', () => finishConfirmation(false));
+$('#cancel-confirm').addEventListener('click', () => finishConfirmation(false));
+confirmation.addEventListener('cancel', event => {
+  event.preventDefault();
+  finishConfirmation(false);
+});
+document.addEventListener('close', event => {
+  if (event.target.open) return;
+  if (event.target === confirmation) pendingConfirmation = null;
+  if (event.target === pendingConfirmation?.owner) finishConfirmation(false);
+  if (toastsElement.parentElement === event.target) placeToasts();
+}, true);
+
+function placeToasts() {
+  const host = document.activeElement?.closest('dialog[open]') || $('dialog[open]');
+  // Keep notifications out of the way of a pending decision.
+  const target = host && host !== confirmation ? host : document.body;
+  if (toastsElement.parentElement !== target) target.append(toastsElement);
 }
 function applyPreferences() {
   const prefs = settings.preferences || {};
@@ -259,7 +299,7 @@ function openPrompt(title, value = '') {
     $('#cancel-prompt').onclick = () => done(null);
     $('#close-prompt').onclick = () => done(null);
     $('#prompt-input').onkeydown = event => { if (event.key === 'Enter') ok(); };
-    promptDialog.onclose = () => done(null);
+    promptDialog.onclose = () => { if (!promptDialog.open) done(null); };
     promptDialog.showModal();
   });
 }
@@ -268,6 +308,8 @@ function openPrompt(title, value = '') {
 const previousStatuses = new Map();
 const pageStartedAt = Date.now();
 function detectTransitions(list) {
+  const currentIds = new Set(list.map(job => job.id));
+  for (const id of previousStatuses.keys()) if (!currentIds.has(id)) previousStatuses.delete(id);
   for (const job of list) {
     const before = previousStatuses.get(job.id);
     previousStatuses.set(job.id, job.status);
@@ -292,7 +334,7 @@ function detectTransitions(list) {
         showNextCompletion();
       }
     } else if (job.status === 'failed') {
-      if (settings?.preferences?.silent) {
+      if (settings?.preferences?.silent || $('dialog[open]')) {
         toast(job.error || 'The download failed.', {
           tone: 'error',
           title: 'Download failed',
@@ -658,18 +700,53 @@ async function runSelected(action) {
   await refresh();
 }
 function removeSelected() {
-  const ids = [...selected];
+  requestRemoval([...selected]);
+}
+function requestRemoval(ids, all = false) {
   if (!ids.length) return toast('Select downloads first.', { tone: 'warning' });
-  confirmToast('Remove ' + ids.length + (ids.length === 1 ? ' download' : ' downloads') + ' from the list? Finished files stay on disk; partial data is discarded.', 'Remove downloads', {
-    label: 'Remove',
+  const job = ids.length === 1 && jobs.find(item => item.id === ids[0]);
+  const subject = job ? '"' + job.name + '"' : ids.length + ' downloads';
+  const title = all ? 'Delete all downloads' : job ? 'Remove download' : 'Remove downloads';
+  const warning = job && job.status === 'completed'
+    ? 'The finished file stays on disk.'
+    : 'Finished files stay on disk. Partial data will be discarded.';
+  confirmAction('Remove ' + subject + ' from the list? ' + warning, title, {
+    label: all ? 'Delete all' : 'Remove',
     run: async () => {
-      await Promise.all(ids.map(id => api('jobs/' + id + '/remove', { method: 'POST' }).catch(() => {})));
-      ids.forEach(id => selected.delete(id));
+      // Only remove jobs included in the prompt, even if a refresh added more.
+      const queue = ids.filter(id => !pending.has(id));
+      let failures = ids.length - queue.length;
+      const removing = new Set(queue);
+      for (let i = completionQueue.length - 1; i >= 0; i--) {
+        if (removing.has(completionQueue[i].id)) completionQueue.splice(i, 1);
+      }
+      queue.forEach(id => pending.add(id));
+      render();
+      async function worker() {
+        while (queue.length) {
+          const id = queue.pop();
+          try {
+            await api('jobs/' + id + '/remove', { method: 'POST' });
+            selected.delete(id);
+            if (id === progressJobId) progressDialog.close();
+            if (activeCompletion?.id === id && completedDialog.open) completedDialog.close();
+            if (activeErrorJob?.id === id && errorDialog?.open) errorDialog.close();
+          } catch {
+            failures++;
+          } finally {
+            pending.delete(id);
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
       await refresh();
+      render();
+      if (failures) toast('Could not remove ' + failures + ' of ' + ids.length + ' downloads. Please retry.', { tone: 'error' });
     }
   });
 }
 function handleRowAction(id, action, anchorElement) {
+  if (action === 'remove') return requestRemoval([id]);
   if (action === 'menu') {
     const job = jobs.find(item => item.id === id);
     if (job) openContextMenu(job, anchorElement);
@@ -679,13 +756,7 @@ function handleRowAction(id, action, anchorElement) {
   pending.add(id);
   render();
   api('jobs/' + id + '/' + action, { method: 'POST' })
-    .then(() => {
-      if (action === 'remove') {
-        selected.delete(id);
-        toast('Removed from the list. Completed files are kept.', { tone: 'info' });
-      }
-      return refresh();
-    })
+    .then(() => refresh())
     .catch(error => toast(error.message, { tone: 'error' }))
     .finally(() => { pending.delete(id); render(); });
 }
@@ -884,7 +955,7 @@ function openContextMenu(job, anchor) {
   ]));
   contextMenu.append(contextMenuItem('Properties', 'file', () => openProperties(job)));
   contextMenu.append(contextMenuItem('Remove from list', 'trash', () => {
-    confirmToast('Remove "' + job.name + '" from the list? A finished file stays on disk.', 'Remove download', { label: 'Remove', run: () => act('remove', 'Removed from the list. Completed files are kept.') });
+    requestRemoval([job.id]);
   }));
   contextMenu.hidden = false;
   const bounds = anchor.getBoundingClientRect();
@@ -902,6 +973,8 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape') { cl
 function closeMenus() {
   $$('.menu-item').forEach(item => {
     item.classList.remove('open');
+    const title = item.querySelector('.menu-title');
+    if (title) title.setAttribute('aria-expanded', 'false');
     const drop = item.querySelector('.menu-drop');
     if (drop) drop.hidden = true;
   });
@@ -912,10 +985,10 @@ $$('.menu-item').forEach(item => {
   title.addEventListener('click', () => {
     const opening = drop.hidden;
     closeMenus();
-    if (opening) { item.classList.add('open'); drop.hidden = false; }
+    if (opening) { item.classList.add('open'); drop.hidden = false; title.setAttribute('aria-expanded', 'true'); }
   });
   item.addEventListener('mouseenter', () => {
-    if ($$('.menu-item.open').length) { closeMenus(); item.classList.add('open'); drop.hidden = false; }
+    if ($$('.menu-item.open').length) { closeMenus(); item.classList.add('open'); drop.hidden = false; title.setAttribute('aria-expanded', 'true'); }
   });
 });
 document.addEventListener('click', event => {
@@ -933,10 +1006,10 @@ menuEntry('#menu-add-url', () => openAddDialog());
 menuEntry('#menu-batch', () => $('#batch-dialog').showModal());
 menuEntry('#menu-import', () => $('#import-file').click());
 menuEntry('#menu-export', () => exportDownloads());
-menuEntry('#menu-exit', () => { if (window.pidm) window.pidm.window('close'); else window.close(); });
+menuEntry('#menu-exit', () => { if (window.pidm) window.pidm.window('quit'); else window.close(); });
 menuEntry('#menu-resume', () => runSelected('resume'));
 menuEntry('#menu-pause', () => runSelected('pause'));
-menuEntry('#menu-stop', () => removeSelected());
+menuEntry('#menu-stop', () => runSelected('pause'));
 menuEntry('#menu-delete', () => removeSelected());
 menuEntry('#menu-properties', () => { const job = singleSelected(); if (job) openProperties(job); });
 menuEntry('#menu-open-file', () => { const job = singleSelected(); if (job) void api('jobs/' + job.id + '/open', { method: 'POST' }).catch(error => toast(error.message, { tone: 'error' })); });
@@ -1009,18 +1082,21 @@ function wireModalToggle(buttonSelector, dialogSelector, openFn) {
   const btn = $(buttonSelector);
   const dialog = $(dialogSelector);
   if (!btn || !dialog) return;
-  btn.addEventListener('click', () => {
-    if (dialog.open) {
-      dialog.close();
-      btn.classList.remove('active');
-    } else {
-      if (openFn) openFn();
-      else dialog.showModal();
-      btn.classList.add('active');
+  // Observe the dialog itself so menu opens and failed loads stay in sync.
+  const sync = () => {
+    btn.classList.toggle('active', dialog.open);
+    btn.setAttribute('aria-expanded', String(dialog.open));
+  };
+  sync();
+  new MutationObserver(sync).observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  btn.addEventListener('click', async () => {
+    if (dialog.open) return dialog.close();
+    if (confirmation.open) return;
+    try {
+      await openFn();
+    } catch (error) {
+      toast(error.message, { tone: 'error' });
     }
-  });
-  dialog.addEventListener('close', () => {
-    btn.classList.remove('active');
   });
 }
 
@@ -1028,9 +1104,9 @@ wireModalToggle('#tb-add-url', '#add-dialog', () => openAddDialog());
 wireModalToggle('#tb-batch', '#batch-dialog', () => $('#batch-dialog').showModal());
 $('#tb-resume').addEventListener('click', () => runSelected('resume'));
 $('#tb-pause').addEventListener('click', () => runSelected('pause'));
-$('#tb-stop').addEventListener('click', () => removeSelected());
+$('#tb-stop').addEventListener('click', () => runSelected('pause'));
 $('#tb-stop-all').addEventListener('click', () => {
-  confirmToast('Pause every active download? Queued downloads will wait until you resume them.', 'Pause all downloads', {
+  confirmAction('Pause every active download? Queued downloads will wait until you resume them.', 'Pause all downloads', {
     label: 'Pause all',
     run: async () => {
       await api('jobs/pause-all', { method: 'POST' });
@@ -1042,14 +1118,7 @@ $('#tb-stop-all').addEventListener('click', () => {
 $('#tb-delete').addEventListener('click', () => removeSelected());
 $('#tb-delete-all').addEventListener('click', () => {
   if (!jobs.length) return toast('The list is already empty.', { tone: 'info' });
-  confirmToast('Remove all ' + jobs.length + ' downloads from the list? Finished files stay on disk; partial data is discarded.', 'Delete all downloads', {
-    label: 'Delete all',
-    run: async () => {
-      await Promise.all(jobs.map(job => api('jobs/' + job.id + '/remove', { method: 'POST' }).catch(() => {})));
-      selected.clear();
-      await refresh();
-    }
-  });
+  requestRemoval(jobs.map(job => job.id), true);
 });
 wireModalToggle('#tb-scheduler', '#scheduler-dialog', () => openScheduler());
 wireModalToggle('#tb-grabber', '#grabber-dialog', () => $('#grabber-dialog').showModal());
@@ -1123,7 +1192,7 @@ function renderCustomCategories() {
     remove.append(icon('trash'));
     remove.addEventListener('click', async event => {
       event.stopPropagation();
-      confirmToast('Delete the category "' + name + '"? Downloads keep their files and become uncategorized.', 'Delete category', {
+      confirmAction('Delete the category "' + name + '"? Downloads keep their files and become uncategorized.', 'Delete category', {
         label: 'Delete',
         run: async () => {
           try {
@@ -1163,8 +1232,7 @@ function updateStatusBar(stats) {
   $('#sb-queued').textContent = stats.totals.queued + ' Queued';
   const libraryBytes = jobs.reduce((sum, j) => sum + (j.total || j.received || 0), 0);
   const transferred = stats.totalBytes || 0;
-  const totalLib = Math.max(libraryBytes, transferred, 1024 * 1024 * 1024);
-  $('#sb-downloaded').textContent = formatBytes(transferred) + ' / ' + formatBytes(totalLib);
+  $('#sb-downloaded').textContent = libraryBytes > 0 ? formatBytes(transferred) + ' / ' + formatBytes(libraryBytes) : formatBytes(transferred) + ' transferred';
   speedSamples.push(Math.round(stats.speed));
   if (speedSamples.length > 60) speedSamples.shift();
   renderMiniGraph();
@@ -1172,6 +1240,8 @@ function updateStatusBar(stats) {
   $('#connection').lastElementChild.textContent = 'Connected';
   $('#sb-dot').classList.remove('offline');
   $('#sb-status').textContent = 'Ready';
+  const sbNet = $('#sb-network')?.lastElementChild;
+  if (sbNet) sbNet.textContent = 'Network: Connected';
 }
 
 /* ---------- add dialog ---------- */
@@ -1248,11 +1318,13 @@ async function openAddDialog(prefillUrl = '', torrentFile = null) {
   populateQueueSelects();
   populateSegmentSelect();
   clearPendingTorrentFile();
+  $('#mode').value = 'auto';
   $('#url').value = prefillUrl;
   if (prefillUrl) $('#url').dispatchEvent(new Event('input'));
   if (torrentFile) await setPendingTorrentFile(torrentFile);
   $('#url-meta').hidden = true;
   $('#add-destination').value = settings.downloadDir || 'Default Downloads folder';
+  if (confirmation.open) return;
   $('#add-dialog').showModal();
   setTimeout(() => $('#url').focus(), 0);
 }
@@ -1279,6 +1351,7 @@ urlInput.addEventListener('input', () => {
   inspection?.abort();
   inspectedUrl = null;
   inspectedMediaUrl = null;
+  inspectedSource = null;
   videoOptions.hidden = true;
   inspectState(false);
   probeController?.abort();
@@ -1286,6 +1359,7 @@ urlInput.addEventListener('input', () => {
   const current = probeController;
   const url = urlInput.value.trim();
   if (url && pendingTorrentFile) clearPendingTorrentFile();
+  if ($('#mode').value === 'torrent' && !/^magnet:/i.test(url)) $('#mode').value = 'auto';
   const meta = $('#url-meta');
   if (!SUPPORTED_URL_RE.test(url)) { meta.hidden = true; return; }
   setTimeout(async () => {
@@ -1339,6 +1413,7 @@ inspectButton.addEventListener('click', async () => {
     qualityElement.value = best ? best.value : (result.qualities[0]?.value || 'best');
     inspectedUrl = url;
     inspectedMediaUrl = result.resolvedMediaUrl || null;
+    inspectedSource = { referer: result.resolvedReferer, origin: result.resolvedOrigin, hls: result.hls };
     $('#video-title').textContent = result.title;
     $('#mode').value = 'video';
     $('#quality-note').textContent = result.qualities.length > 1 ? 'Pick a resolution. Audio is merged automatically when the source provides separate streams.' : 'One source stream is available; its resolution is not reported.';
@@ -1379,6 +1454,7 @@ $('#add-form').addEventListener('submit', async event => {
         body: JSON.stringify({
           url,
           mediaUrl: resolvedMedia || undefined,
+          ...(inspectedUrl === url ? inspectedSource : {}),
           mode: $('#mode').value,
           segments: Number($('#segments').value),
           quality: selected === 'best' ? 'best' : Number(selected),
@@ -1411,6 +1487,7 @@ $('#set-speed-limit').addEventListener('click', async () => {
   if (!Number.isFinite(kb) || kb < 0) return notify('Enter a valid KB/s limit', 'error');
   try {
     await api('speed-limit', { method: 'POST', body: JSON.stringify({ limit: kb * 1024 }) });
+    settings.speedLimit = kb * 1024;
     notify(kb ? 'Speed limit applied.' : 'Speed limit removed.');
   } catch (error) { notify(error.message, 'error'); }
 });
@@ -1541,8 +1618,13 @@ function updateProgress(job) {
         const cb = document.createElement('input');
         cb.type = 'checkbox';
         cb.checked = file.selected !== false;
+        cb.disabled = job.status === 'completed';
         cb.addEventListener('change', async () => {
           const allChecked = [...partsList.querySelectorAll('input[type=checkbox]')].map((el, idx) => el.checked ? job.torrent.files[idx].index : null).filter(Boolean);
+          if (!allChecked.length) {
+            cb.checked = true;
+            return toast('Select at least one file.', { tone: 'warning' });
+          }
           await api(`jobs/${job.id}/files`, { method: 'POST', body: JSON.stringify({ selectFile: allChecked.join(',') }) }).catch(err => toast(err.message, { tone: 'error' }));
         });
         const name = textElement('span', 'tf-name');
@@ -1562,7 +1644,11 @@ function updateProgress(job) {
         const pct = total ? Math.min(100, Math.round(((part.done || 0) / total) * 100)) : 0;
         const header = document.createElement('div');
         header.className = 'segment-header';
-        header.innerHTML = `<span>Connection #${index + 1}</span><span>${formatBytes(part.done || 0)}${total ? ' / ' + formatBytes(total) : ''} (${total ? pct + '%' : 'active'})</span>`;
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = `Segment #${index + 1}`;
+        const valueSpan = document.createElement('span');
+        valueSpan.textContent = `${formatBytes(part.done || 0)}${total ? ' / ' + formatBytes(total) : ''} (${total ? pct + '%' : 'active'})`;
+        header.append(labelSpan, valueSpan);
         const bar = document.createElement('div');
         bar.className = 'segment-bar';
         const fill = document.createElement('div');
@@ -1578,7 +1664,7 @@ function updateProgress(job) {
   }
 }
 $('#close-progress').addEventListener('click', () => progressDialog.close());
-progressDialog.addEventListener('close', () => { progressJobId = null; });
+progressDialog.addEventListener('close', () => { if (!progressDialog.open) progressJobId = null; });
 $('#progress-pause').addEventListener('click', async () => {
   const job = jobs.find(item => item.id === progressJobId);
   if (!job) return;
@@ -1598,14 +1684,7 @@ $('#progress-details-toggle').addEventListener('click', () => {
 $('#progress-cancel').addEventListener('click', () => {
   const job = jobs.find(item => item.id === progressJobId);
   if (!job) return;
-  confirmToast('Remove "' + job.name + '" from the list? A finished file stays on disk.', 'Remove download', {
-    label: 'Remove',
-    run: async () => {
-      await api('jobs/' + job.id + '/remove', { method: 'POST' });
-      progressDialog.close();
-      await refresh();
-    }
-  });
+  requestRemoval([job.id]);
 });
 $('#progress-open-folder').addEventListener('click', async () => {
   const job = jobs.find(item => item.id === progressJobId);
@@ -1617,8 +1696,9 @@ $('#progress-open-folder').addEventListener('click', async () => {
 /* ---------- completion dialog ---------- */
 const completedDialog = $('#completed-dialog');
 function showNextCompletion() {
-  if (completedDialog.open) return;
+  if ($('dialog[open]')) return;
   if (suppressCompletionDialog || settings.preferences?.silent) { completionQueue.length = 0; return; }
+  while (completionQueue.length && (pending.has(completionQueue[0].id) || !jobs.some(item => item.id === completionQueue[0].id && item.status === 'completed'))) completionQueue.shift();
   const job = completionQueue.shift();
   if (!job) return;
   activeCompletion = job;
@@ -1629,8 +1709,10 @@ function showNextCompletion() {
 }
 completedDialog.addEventListener('close', () => {
   activeCompletion = null;
-  setTimeout(showNextCompletion, 0);
 });
+document.addEventListener('close', () => {
+  if (completionQueue.length) setTimeout(showNextCompletion, 0);
+}, true);
 $('#close-completed').addEventListener('click', () => completedDialog.close());
 $('#completed-open-file').addEventListener('click', async () => {
   const job = activeCompletion;
@@ -1950,7 +2032,7 @@ $('#history-export').addEventListener('click', () => {
 });
 $('#history-clear').addEventListener('click', () => {
   if (!historyEvents.length) return toast('History is already empty.', { tone: 'info' });
-  confirmToast('Clear the download history? Downloaded files stay on disk — only the records are removed.', 'Clear history', {
+  confirmAction('Clear the download history? Downloaded files stay on disk — only the records are removed.', 'Clear history', {
     label: 'Clear history',
     run: async () => {
       await api('analytics/clear', { method: 'POST' });
@@ -1974,6 +2056,8 @@ function settingsNote(message, tone = '') {
 }
 function populateSettings() {
   $('#set-notifications').checked = settings.notifications !== false;
+  const notifGen = $('#set-notifications-gen');
+  if (notifGen) notifGen.checked = settings.notifications !== false;
   $('#set-clipboard').checked = settings.clipboardWatching !== false;
   const queueSelect = $('#set-default-queue');
   queueSelect.replaceChildren(...Object.keys(settings.queues || {}).map(name => new Option(name, name)));
@@ -2018,7 +2102,10 @@ function populateSettings() {
   const userEl = $('#set-proxy-user');
   if (userEl) userEl.value = proxy.username || '';
   const passEl = $('#set-proxy-pass');
-  if (passEl) passEl.value = proxy.password || '';
+  if (passEl) {
+    passEl.value = '';
+    passEl.placeholder = proxy.hasPassword ? 'Saved for this session' : 'Password';
+  }
 }
 async function applySettings(patch, message) {
   try {
@@ -2026,27 +2113,39 @@ async function applySettings(patch, message) {
     settingsNote(message || 'Settings saved.');
     applyPreferences();
     render();
-  } catch (error) { settingsNote(error.message, 'error'); }
+    return true;
+  } catch (error) {
+    settingsNote(error.message, 'error');
+    return false;
+  }
 }
 function openSettings() {
+  if (confirmation.open) return;
   settingsNote('');
   void (async () => {
     try {
       settings = await api('settings');
       populateSettings();
       applyPreferences();
-      settingsDialog.showModal();
+      if (!confirmation.open) settingsDialog.showModal();
     } catch (error) { toast(error.message, { tone: 'error' }); }
   })();
 }
-$('#open-settings').addEventListener('click', () => openSettings());
 $('#close-settings').addEventListener('click', () => settingsDialog.close());
 $('#close-settings-2').addEventListener('click', () => settingsDialog.close());
 $$('[data-settings-page]').forEach(button => button.addEventListener('click', () => {
   $$('[data-settings-page]').forEach(item => item.classList.toggle('selected', item === button));
   $$('.settings-page').forEach(page => { page.hidden = page.dataset.page !== button.dataset.settingsPage; });
 }));
-$('#set-notifications').addEventListener('change', event => applySettings({ notifications: event.target.checked }, 'Notifications ' + (event.target.checked ? 'enabled' : 'disabled') + '.'));
+$('#set-notifications').addEventListener('change', event => {
+  const notifGen = $('#set-notifications-gen');
+  if (notifGen) notifGen.checked = event.target.checked;
+  void applySettings({ notifications: event.target.checked }, 'Notifications ' + (event.target.checked ? 'enabled' : 'disabled') + '.');
+});
+$('#set-notifications-gen')?.addEventListener('change', event => {
+  $('#set-notifications').checked = event.target.checked;
+  void applySettings({ notifications: event.target.checked }, 'Notifications ' + (event.target.checked ? 'enabled' : 'disabled') + '.');
+});
 $('#set-clipboard').addEventListener('change', event => applySettings({ clipboardWatching: event.target.checked }, 'Clipboard watching ' + (event.target.checked ? 'enabled' : 'disabled') + '.'));
 $('#set-default-queue').addEventListener('change', event => applySettings({ defaultQueue: event.target.value }));
 $('#set-default-segments').addEventListener('change', event => applySettings({ defaultSegments: Number(event.target.value) }));
@@ -2113,7 +2212,7 @@ $('#set-silent').addEventListener('change', event => applySettings({ preferences
 $('#browse-download-dir').addEventListener('click', () => void browseDownloadDir());
 $('#open-diagnostics-again').addEventListener('click', () => openDiagnostics());
 $('#reset-settings').addEventListener('click', () => {
-  confirmToast('Restore every setting to its default? Downloads and history are kept.', 'Reset settings', {
+  confirmAction('Restore every setting to its default? Downloads and history are kept.', 'Reset settings', {
     label: 'Reset',
     run: async () => {
       try {
@@ -2131,17 +2230,17 @@ $('#reset-settings').addEventListener('click', () => {
 });
 
 function applyProxy() {
-  applySettings({
-    proxy: {
-      enabled: $('#set-proxy-enabled').checked,
-      type: $('#set-proxy-type').value,
-      host: $('#set-proxy-host').value.trim(),
-      port: Number($('#set-proxy-port').value) || 8080,
-      auth: $('#set-proxy-auth').checked,
-      username: $('#set-proxy-user')?.value.trim() || '',
-      password: $('#set-proxy-pass')?.value || ''
-    }
-  }, 'Proxy settings saved.');
+  const passwordInput = $('#set-proxy-pass');
+  const proxyPatch = {
+    enabled: $('#set-proxy-enabled').checked,
+    type: $('#set-proxy-type').value,
+    host: $('#set-proxy-host').value.trim(),
+    port: Number($('#set-proxy-port').value) || 8080,
+    auth: $('#set-proxy-auth').checked,
+    username: $('#set-proxy-user')?.value.trim() || ''
+  };
+  if (passwordInput && passwordInput.value !== '') proxyPatch.password = passwordInput.value;
+  return applySettings({ proxy: proxyPatch }, 'Proxy settings saved.');
 }
 $('#set-proxy-enabled').addEventListener('change', applyProxy);
 $('#set-proxy-type').addEventListener('change', applyProxy);
@@ -2155,11 +2254,17 @@ $('#set-proxy-auth').addEventListener('change', event => {
 $('#set-proxy-user')?.addEventListener('change', applyProxy);
 $('#set-proxy-pass')?.addEventListener('change', applyProxy);
 
-$('#apply-settings').addEventListener('click', () => {
-  applyProxy();
-  settingsNote('Settings applied successfully.');
-  toast('Settings applied.', { tone: 'success' });
-  settingsDialog.close();
+$('#apply-settings').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    if (await applyProxy() && settingsDialog.open) {
+      settingsDialog.close();
+      toast('Settings applied.', { tone: 'success' });
+    }
+  } finally {
+    button.disabled = false;
+  }
 });
 $('#reset-settings-footer').addEventListener('click', () => {
   $('#reset-settings').click();
@@ -2245,7 +2350,7 @@ function renderTasks() {
       renderCalendar();
     });
     remove.addEventListener('click', () => {
-      confirmToast('Delete this scheduled task?', 'Delete task', {
+      confirmAction('Delete this scheduled task?', 'Delete task', {
         label: 'Delete',
         run: async () => {
           try {
@@ -2418,11 +2523,12 @@ $('#qm-create').addEventListener('click', async () => {
 });
 $('#qm-delete').addEventListener('click', () => {
   if (!qmSelected) return;
-  confirmToast('Delete the queue "' + qmSelected + '"?', 'Delete queue', {
+  const queueName = qmSelected;
+  confirmAction('Delete the queue "' + queueName + '"?', 'Delete queue', {
     label: 'Delete',
     run: async () => {
       try {
-        await api('queues/' + encodeURIComponent(qmSelected) + '/delete', { method: 'POST' });
+        await api('queues/' + encodeURIComponent(queueName) + '/delete', { method: 'POST' });
         qmSelected = null;
         await refreshQueueManager();
       } catch (error) { toast(error.message, { tone: 'error' }); }
@@ -2632,7 +2738,7 @@ async function refreshQueues() {
 
 /* ---------- refresh loop ---------- */
 async function refresh() {
-  if (refreshing) return;
+  if (refreshing) { refreshRequested = true; return; }
   refreshing = true;
   try {
     jobs = await api('jobs');
@@ -2652,7 +2758,15 @@ async function refresh() {
     $('#connection').lastElementChild.textContent = 'Disconnected';
     $('#sb-dot').classList.add('offline');
     $('#sb-status').textContent = 'Disconnected';
-  } finally { refreshing = false; }
+    const sbNet = $('#sb-network')?.lastElementChild;
+    if (sbNet) sbNet.textContent = 'Network: Disconnected';
+  } finally {
+    refreshing = false;
+    if (refreshRequested) {
+      refreshRequested = false;
+      void refresh();
+    }
+  }
 }
 refresh.tick = 0;
 
@@ -2699,6 +2813,10 @@ $('#import-file').addEventListener('change', async () => {
 async function checkForUpdates(manual = false) {
   try {
     const result = await api('updater/check');
+    if (result.error) {
+      if (manual) toast(result.error, { tone: 'error' });
+      return;
+    }
     updateAvailable = result.available;
     updateLatest = result.latest;
     if (updateAvailable && updateLatest) {
@@ -2715,10 +2833,11 @@ async function checkForUpdates(manual = false) {
 
 /* ---------- keyboard ---------- */
 document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || $('dialog[open]')) return;
   if (event.key === 'Escape') { closeMenus(); closeContextMenu(); return; }
   if (event.ctrlKey && event.key.toLowerCase() === 'n') { event.preventDefault(); openAddDialog(); return; }
   if (event.ctrlKey && event.key.toLowerCase() === 'b') { event.preventDefault(); $('#batch-dialog').showModal(); return; }
-  if (event.target.closest('input, textarea, select')) return;
+  if (event.target.closest('input, textarea, select, [contenteditable], button, a[href]') || event.repeat) return;
   if (event.ctrlKey && event.key.toLowerCase() === 'a') {
     event.preventDefault();
     lastVisible.forEach(job => selected.add(job.id));
@@ -2758,6 +2877,7 @@ if (window.pidm) {
 ['dragenter', 'dragover'].forEach(type => document.addEventListener(type, event => event.preventDefault()));
 document.addEventListener('drop', event => {
   event.preventDefault();
+  if (confirmation.open) return;
   const files = [...event.dataTransfer.files];
   if (files.length) {
     const torrent = files.find(f => f.name.toLowerCase().endsWith('.torrent'));
@@ -2769,7 +2889,7 @@ document.addEventListener('drop', event => {
 });
 
 /* ---------- backdrop close for every dialog ---------- */
-['#add-dialog', '#batch-dialog', '#progress-dialog', '#completed-dialog', '#error-dialog', '#properties-dialog', '#diagnostics-dialog', '#analytics-dialog', '#history-dialog', '#settings-dialog', '#scheduler-dialog', '#queue-manager-dialog', '#grabber-dialog', '#speed-dialog', '#about-dialog', '#docs-dialog', '#integration-dialog', '#prompt-dialog'].forEach(selector => closeOnBackdrop($(selector)));
+$$('dialog').forEach(closeOnBackdrop);
 
 /* ---------- startup ---------- */
 restoreViewPrefs();

@@ -6,6 +6,8 @@ const required = [
   'node_modules/electron/dist/electron.exe',
   'bin/yt-dlp.exe',
   'bin/ffmpeg-9.0.2-essentials_build/bin/ffmpeg.exe',
+  'bin/ffmpeg-9.0.2-essentials_build/bin/ffprobe.exe',
+  'bin/ffmpeg-9.0.2-essentials_build/README.txt',
   'bin/ffmpeg-9.0.2-essentials_build/LICENSE',
   'bin/aria2-1.37.0-win-64bit-build1/aria2c.exe',
   'bin/aria2-1.37.0-win-64bit-build1/COPYING',

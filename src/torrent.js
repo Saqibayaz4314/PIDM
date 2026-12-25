@@ -113,8 +113,9 @@ function normalizeStatus(raw) {
  * Manages a local loopback-only aria2c JSON-RPC daemon for BitTorrent and magnet transfers.
  */
 export class TorrentEngine {
-  constructor({ command = defaultAria2, stateDir, downloadDir, seedRatio = 0, downloadLimit = 0, uploadLimit = 0, rpcUrl = null, secret = null } = {}) {
+  constructor({ command = defaultAria2, stateDir, downloadDir, seedRatio = 0, downloadLimit = 0, uploadLimit = 0, rpcUrl = null, secret = null, localOnly = false } = {}) {
     this.command = command;
+    this.localOnly = localOnly;
     this.stateDir = stateDir;
     this.downloadDir = downloadDir;
     this.seedRatio = Number.isFinite(Number(seedRatio)) && Number(seedRatio) >= 0 ? Number(seedRatio) : 0;
@@ -132,8 +133,8 @@ export class TorrentEngine {
   async ensureStarted() {
     if (this.closing) throw new Error('PIDM is closing');
     if (this._externalRpc && this.rpcUrl) return;
-    if (this.child && this.child.exitCode === null && this.rpcUrl) return;
     if (this.starting) return this.starting;
+    if (this.child && this.child.exitCode === null && this.rpcUrl) return;
 
     this.starting = (async () => {
       if (!existsSync(this.command)) {
@@ -144,21 +145,24 @@ export class TorrentEngine {
 
       const port = await freeLoopbackPort();
       const args = [
+        '--no-conf=true',
         '--enable-rpc=true',
+        // 10 MiB of uploaded metainfo expands to 13.34 MiB in JSON.
+        '--rpc-max-request-size=16M',
+        '--rpc-save-upload-metadata=false',
+        '--pause-metadata=true',
         '--rpc-listen-all=false',
         `--rpc-listen-port=${port}`,
         `--rpc-secret=${this.secret}`,
         '--file-allocation=none',
-        '--enable-dht=true',
-        '--dht-entry-point=dht.transmissionbt.com:6881',
+        ...(this.localOnly ? ['--enable-dht=false'] : ['--enable-dht=true', '--dht-entry-point=dht.transmissionbt.com:6881']),
         '--enable-peer-exchange=true',
-        '--bt-enable-lpd=true',
+        this.localOnly ? '--bt-enable-lpd=false' : '--bt-enable-lpd=true',
         '--bt-max-peers=80',
         '--disk-cache=64M',
         '--bt-request-peer-speed-limit=200K',
         '--bt-tracker-connect-timeout=10',
         '--bt-tracker-timeout=10',
-        '--bt-tracker=udp://tracker.opentrackr.org:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce,http://tracker.opentrackr.org:1337/announce',
         '--follow-torrent=true',
         '--bt-save-metadata=true',
         '--continue=true',
@@ -168,7 +172,8 @@ export class TorrentEngine {
         ...(this.seedRatio <= 0 ? ['--seed-time=0'] : []),
         `--max-overall-download-limit=${this.downloadLimit}`,
         `--max-overall-upload-limit=${this.uploadLimit}`,
-        '--quiet=true'
+        '--quiet=true',
+        '--check-integrity=true'
       ];
       if (this.downloadDir) args.push(`--dir=${this.downloadDir}`);
       if (this.stateDir) {
@@ -178,6 +183,9 @@ export class TorrentEngine {
 
       const child = spawn(this.command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let stderr = '';
+      let startupError;
+      child.stdout.resume();
+      child.once('error', error => { startupError = error; });
       child.stderr.on('data', chunk => {
         if (stderr.length < 4096) stderr += chunk.toString('utf8');
       });
@@ -193,7 +201,8 @@ export class TorrentEngine {
 
       const deadline = Date.now() + 10000;
       while (Date.now() < deadline) {
-        if (child.exitCode !== null) {
+        if (startupError) throw startupError;
+        if (child.exitCode !== null || child.signalCode !== null) {
           throw new Error(`Torrent engine exited early (${child.exitCode})${stderr ? `: ${stderr.trim()}` : ''}`);
         }
         try {
@@ -208,6 +217,12 @@ export class TorrentEngine {
 
     try {
       await this.starting;
+    } catch (error) {
+      const failed = this.child;
+      this.child = null;
+      this.rpcUrl = null;
+      if (failed?.pid && failed.exitCode === null && failed.signalCode === null) failed.kill();
+      throw error;
     } finally {
       this.starting = null;
     }
@@ -225,16 +240,19 @@ export class TorrentEngine {
         method,
         params: [`token:${this.secret}`, ...params]
       }),
-      signal: AbortSignal.timeout(30000)
+      signal: AbortSignal.timeout(method === 'aria2.getVersion' ? 1500 : 30000)
     });
     const payload = await response.json();
     if (!response.ok || payload.error) {
-      throw new Error(payload.error?.message || `Torrent RPC failed (${response.status})`);
+      throw new Error(payload.error?.message?.trim() || `Torrent RPC failed (${response.status})`);
     }
     return payload.result;
   }
 
   async addUri(uri, { dir, selectFile, seedRatio, paused } = {}) {
+    if (isMagnetUrl(uri) && !new URL(uri).searchParams.getAll('xt').some(xt => /^urn:btih:/i.test(xt))) {
+      throw new Error('This engine requires a BitTorrent v1 or hybrid magnet. Choose a link containing btih.');
+    }
     await this.ensureStarted();
     const options = {};
     if (dir) options.dir = dir;

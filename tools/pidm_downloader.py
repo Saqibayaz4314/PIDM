@@ -95,7 +95,7 @@ class PythonDownloader:
 
         parsed = urlparse(url)
         host = parsed.hostname or ""
-        total = self._probe(url, etag=etag, last_modified=last_modified)
+        total, etag, last_modified = self._probe(url, etag=etag, last_modified=last_modified)
 
         if total is None:
             # No range support: single stream
@@ -105,9 +105,39 @@ class PythonDownloader:
         os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
 
         staging = output + ".pidm-part"
-        if resume and os.path.exists(staging):
-            # Reuse existing staging offsets
-            segments = self._reconcile_segments(segments, staging, total)
+        # File length alone cannot identify gaps between parallel writes.
+        manifest = staging + ".json"
+        identity = [hashlib.sha256(url.encode()).hexdigest(), total, etag, last_modified]
+        completed = {}
+
+        def digest(seg):
+            remaining = seg.end - seg.start + 1
+            h = hashlib.sha256()
+            with open(staging, "rb") as fh:
+                fh.seek(seg.start)
+                while remaining:
+                    chunk = fh.read(min(self.chunk_size, remaining))
+                    if not chunk:
+                        return None
+                    h.update(chunk)
+                    remaining -= len(chunk)
+            return h.hexdigest()
+
+        if resume and (etag or last_modified) and os.path.isfile(staging):
+            try:
+                with open(manifest, encoding="utf-8") as fh:
+                    saved = json.load(fh)
+                if isinstance(saved, dict) and saved.get("identity") == identity and isinstance(saved.get("parts"), dict):
+                    for seg in segments:
+                        key = f"{seg.start}-{seg.end}"
+                        expected = saved["parts"].get(key)
+                        if expected and digest(seg) == expected:
+                            completed[key] = expected
+                            seg.done = seg.end - seg.start + 1
+            except (FileNotFoundError, ValueError):
+                pass
+        with open(staging, "r+b" if completed else "wb") as fh:
+            fh.truncate(total)
 
         received = sum(s.done for s in segments)
         stop = threading.Event()
@@ -115,15 +145,32 @@ class PythonDownloader:
         lock = threading.Lock()
         requests = 0
 
+        def progress(n):
+            nonlocal received
+            with lock:
+                received += n
+                _tick(on_progress, received, total)
+
         def worker(seg: Segment) -> None:
             nonlocal requests, first_error, received
             try:
+                if seg.done:
+                    return
                 self._download_segment(
-                    url, staging, seg, host,
+                    url, staging, seg, host, total=total,
                     etag=etag, last_modified=last_modified,
-                    on_progress=lambda n: _tick(on_progress, n, total),
+                    on_progress=progress,
                     stop=stop,
                 )
+                if resume and (etag or last_modified):
+                    checksum = digest(seg)
+                    with lock:
+                        completed[f"{seg.start}-{seg.end}"] = checksum
+                        with open(manifest + ".tmp", "w", encoding="utf-8") as fh:
+                            json.dump({"identity": identity, "parts": completed}, fh)
+                            fh.flush()
+                            os.fsync(fh.fileno())
+                        os.replace(manifest + ".tmp", manifest)
             except BaseException as exc:  # noqa: BLE001
                 with lock:
                     if first_error is None:
@@ -137,10 +184,6 @@ class PythonDownloader:
             t.join()
 
         if first_error is not None:
-            try:
-                os.remove(staging)
-            except OSError:
-                pass
             raise first_error
 
         # Publish
@@ -149,9 +192,17 @@ class PythonDownloader:
                 raise TransferError(f"File already exists: {output}", retryable=False)
             try:
                 os.link(staging, output)
+            except FileExistsError:
+                raise TransferError(f"File already exists: {output}", retryable=False)
             except OSError:
                 import shutil
-                shutil.move(staging, output)
+                with open(staging, "rb") as source, open(output, "xb") as target:
+                    shutil.copyfileobj(source, target)
+            os.remove(staging)
+            try:
+                os.remove(manifest)
+            except FileNotFoundError:
+                pass
         else:
             os.replace(staging, output)
 
@@ -174,6 +225,7 @@ class PythonDownloader:
         seg: Segment,
         host: str,
         *,
+        total: int,
         etag: Optional[str],
         last_modified: Optional[str],
         on_progress: Optional[Callable[[int], None]],
@@ -181,8 +233,7 @@ class PythonDownloader:
     ) -> None:
         import threading
 
-        done = seg.done
-        start = seg.start + done
+        start = seg.start + seg.done
         end = seg.end
         if start > end:
             return
@@ -210,25 +261,22 @@ class PythonDownloader:
                     if status != 206:
                         raise TransferError(f"HTTP {status}", retryable=True)
                     content_range = resp.headers.get("Content-Range", "")
-                    expected_range = f"bytes {start}-{end}/"
-                    if not content_range.startswith(expected_range):
+                    expected_range = f"bytes {start}-{end}/{total}"
+                    if content_range != expected_range:
                         raise TransferError("Range mismatch", retryable=True)
                     remaining = end - start + 1
-                    if not os.path.exists(staging):
-                        open(staging, "wb").close()
                     with open(staging, "r+b") as fh:
-                        fh.seek(seg.start + done)
+                        fh.seek(start)
                         while True:
                             if stop.is_set():
                                 raise TransferError("Cancelled", retryable=False)
                             chunk = resp.read(self.chunk_size)
                             if not chunk:
                                 break
-                            fh.write(chunk)
-                            done += len(chunk)
-                            remaining -= len(chunk)
-                            if remaining < 0:
+                            if len(chunk) > remaining:
                                 raise TransferError("Server sent bytes outside the requested range", retryable=True)
+                            fh.write(chunk)
+                            remaining -= len(chunk)
                             if on_progress:
                                 on_progress(len(chunk))
                     if remaining != 0:
@@ -280,7 +328,9 @@ class PythonDownloader:
                     h.update(chunk)
                     received += len(chunk)
                     if on_progress:
-                        on_progress(len(chunk), total if total > 0 else None)
+                        on_progress(received, total if total > 0 else None)
+                fh.flush()
+                os.fsync(fh.fileno())
         if os.path.abspath(tmp) != os.path.abspath(output):
             os.replace(tmp, output)
         sha256 = h.hexdigest()
@@ -291,7 +341,7 @@ class PythonDownloader:
             on_progress(received, total if total > 0 else None)
         return DownloadResult(path=output, size=received, sha256=sha256, duration_ms=0.0)
 
-    def _probe(self, url: str, *, etag: Optional[str], last_modified: Optional[str]) -> Optional[int]:
+    def _probe(self, url: str, *, etag: Optional[str], last_modified: Optional[str]) -> tuple[Optional[int], Optional[str], Optional[str]]:
         headers = {"Range": "bytes=0-0", "Accept-Encoding": "identity", "User-Agent": self.user_agent}
         if etag:
             headers["If-Range"] = etag
@@ -306,10 +356,13 @@ class PythonDownloader:
                 if resp.status == 206:
                     cr = resp.headers.get("Content-Range", "")
                     if cr and "/" in cr:
-                        return int(cr.split("/")[-1])
-                return None
-        except Exception:
-            return None
+                        tag = resp.headers.get("ETag")
+                        if tag and tag.startswith("W/"):
+                            tag = None
+                        return int(cr.split("/")[-1]), tag, resp.headers.get("Last-Modified")
+        except (OSError, ValueError):
+            pass
+        return None, None, None
 
     @staticmethod
     def _plan_segments(total: int, count: int) -> list[Segment]:
@@ -321,38 +374,6 @@ class PythonDownloader:
             segs.append(Segment(start=start, end=end))
             start = end + 1
         return segs
-
-    @staticmethod
-    def _reconcile_segments(segs: list[Segment], staging: str, total: int) -> list[Segment]:
-        # Preserve verified prefix done counts; only re-down from first gap.
-        try:
-            size = os.path.getsize(staging)
-        except OSError:
-            return segs
-        # Simple model: trust file is contiguous from 0 up to size
-        done = min(size, total)
-        if done <= 0:
-            return segs
-        remaining = total - done
-        out: list[Segment] = []
-        offset = 0
-        acc = 0
-        for s in segs:
-            if acc < done:
-                take = min(s.end - s.start + 1, done - acc)
-                out.append(Segment(start=s.start, end=s.end, done=take))
-                acc += take
-            else:
-                out.append(Segment(start=s.start + (done - (acc - (s.end - s.start + 1) if acc > done else 0)), end=s.end))
-        # rebuild cleanly from done offset
-        out = []
-        cursor = done
-        size = max(1, (total - done) // max(1, len(segs)))
-        while cursor < total:
-            end = min(total - 1, cursor + size - 1)
-            out.append(Segment(start=cursor, end=end))
-            cursor = end + 1
-        return out
 
     # --------------------------------------------------------------- concurrency
     def _acquire(self, host: str) -> None:

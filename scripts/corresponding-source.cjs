@@ -32,7 +32,7 @@ const components = [
   {
     name: 'PIDM',
     license: 'MIT',
-    source: 'https://github.com/owner/pidm',
+    source: 'https://github.com/Saqibayaz4314/PIDM',
     files: ['LICENSE', 'README.md', 'src/', 'web/', 'extension/', 'package.json', 'package-lock.json']
   },
   {
@@ -52,6 +52,14 @@ const components = [
     build: 'https://www.gyan.dev/ffmpeg/builds/',
     binary: join(project, 'bin', 'ffmpeg-9.0.2-essentials_build', 'bin', 'ffmpeg.exe'),
     expectedSha256: '3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec'
+  },
+  {
+    name: 'aria2 (Windows 64-bit)',
+    version: '1.37.0',
+    license: 'GPLv2+ (with OpenSSL exception)',
+    source: 'https://github.com/aria2/aria2/releases/tag/release-1.37.0',
+    binary: join(project, 'bin', 'aria2-1.37.0-win-64bit-build1', 'aria2c.exe'),
+    expectedSha256: 'be2099c214f63a3cb4954b09a0becd6e2e34660b886d4c898d260febfe9d70c2'
   }
 ];
 

@@ -8,7 +8,7 @@ import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { DownloadManager } from './downloads.js';
 import { inspectMedia, ffmpegAvailable } from './media.js';
-import { probeFtp } from './ftp.js';
+import { probeFtp, isPrivateIp } from './ftp.js';
 import { isMagnetUrl, parseMagnetInfo, torrentAvailable } from './torrent.js';
 import { runtimeResources } from './resources.js';
 import { Updater } from './updater.js';
@@ -27,13 +27,16 @@ function sameToken(expected, provided) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-async function readBody(request, maxBytes = 16384) {
-  let body = '';
+async function readBody(request, maxBytes = 64 * 1024) {
+  const chunks = [];
+  let size = 0;
   for await (const chunk of request) {
-    body += chunk;
-    if (body.length > maxBytes) throw new Error('Request too large');
+    size += chunk.length;
+    if (size > maxBytes) throw Object.assign(new Error('Request too large'), { statusCode: 413 });
+    chunks.push(chunk);
   }
-  return body ? JSON.parse(body) : {};
+  try { return size ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; }
+  catch { throw Object.assign(new Error('Invalid JSON request'), { statusCode: 400 }); }
 }
 
 function send(response, status, value, headers = {}) {
@@ -67,6 +70,9 @@ function rateLimit() {
   const max = 600;
   return (ip) => {
     const now = Date.now();
+    if (hits.size > 100) {
+      for (const [key, value] of hits) if (now > value.reset) hits.delete(key);
+    }
     const entry = hits.get(ip) || { count: 0, reset: now + windowMs };
     if (now > entry.reset) { entry.count = 0; entry.reset = now + windowMs; hits.set(ip, entry); }
     entry.count++;
@@ -92,16 +98,7 @@ async function pythonAvailable() {
   } catch { return false; }
 }
 
-const PYTHON_DOWNLOADER_PATH = join(process.cwd(), 'tools', 'pidm_downloader.py');
-
-function isPrivateAddress(address) {
-  const ip = address.toLowerCase().replace(/^::ffff:/, '');
-  if (ip === '::1' || ip === '0.0.0.0' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
-  const octets = ip.split('.').map(Number);
-  return octets.length === 4 && (octets[0] === 0 || octets[0] === 10 || octets[0] === 127 ||
-    (octets[0] === 169 && octets[1] === 254) || (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-    (octets[0] === 192 && octets[1] === 168) || (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127));
-}
+const PYTHON_DOWNLOADER_PATH = runtimeResources().pythonDownloader;
 
 async function isAllowedUrl(urlString, allowPrivateUrls = false) {
   if (isMagnetUrl(urlString)) return true;
@@ -112,9 +109,36 @@ async function isAllowedUrl(urlString, allowPrivateUrls = false) {
     if (allowPrivateUrls) return true;
     if (host.endsWith('.internal') || host.endsWith('.local')) return false;
     const addresses = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
-    if (!addresses.length || addresses.some(entry => isPrivateAddress(entry.address))) return false;
+    if (!addresses.length || addresses.some(entry => isPrivateIp(entry.address))) return false;
     return true;
   } catch { return false; }
+}
+
+async function fetchAllowed(urlString, options = {}, allowPrivateUrls = false, maxRedirects = 8) {
+  let current = new URL(urlString);
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!(await isAllowedUrl(current.href, allowPrivateUrls))) {
+      throw Object.assign(new Error('URL is not publicly reachable'), { statusCode: 400 });
+    }
+    const response = await fetch(current.href, { ...options, redirect: 'manual' });
+    const location = response.headers.get('location');
+    if (![301, 302, 303, 307, 308].includes(response.status) || !location) return response;
+    await response.body?.cancel().catch(() => {});
+    current = new URL(location, current);
+  }
+  throw new Error('Too many redirects');
+}
+
+function isAllowedHostHeader(hostHeader, boundHost, boundPort) {
+  if (!hostHeader) return true;
+  const lower = String(hostHeader).toLowerCase();
+  const allowed = new Set([
+    `${boundHost.toLowerCase()}:${boundPort}`,
+    `127.0.0.1:${boundPort}`,
+    `localhost:${boundPort}`,
+    `[::1]:${boundPort}`
+  ]);
+  return allowed.has(lower);
 }
 
 function contentDispositionFilename(value) {
@@ -141,7 +165,7 @@ function grabType(pathname) {
   for (const [type, extensions] of Object.entries(GRAB_EXTENSIONS)) if (extensions.has(ext)) return type;
   return 'other';
 }
-async function crawlSite(startUrl, depth, wanted) {
+async function crawlSite(startUrl, depth, wanted, allowPrivateUrls = false) {
   const origin = new URL(startUrl).origin;
   const pages = new Set([startUrl]);
   const resources = new Map();
@@ -155,10 +179,12 @@ async function crawlSite(startUrl, depth, wanted) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
-        const response = await fetch(url, { redirect: 'follow', signal: controller.signal, headers: { 'Accept-Encoding': 'identity' } });
+        const response = await fetchAllowed(url, { signal: controller.signal, headers: { 'Accept-Encoding': 'identity' } }, allowPrivateUrls);
         if (response.ok && (response.headers.get('content-type') || '').includes('text/html')) {
           const buffer = await response.arrayBuffer();
           if (buffer.byteLength <= 2 * 1024 * 1024) text = Buffer.from(buffer).toString('utf8');
+        } else {
+          await response.body?.cancel().catch(() => {});
         }
       } finally { clearTimeout(timeout); }
     } catch { continue; }
@@ -196,6 +222,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
       token = await readFile(tokenPath, 'utf8');
     });
   }
+  let boundPort = listenPort;
   const server = createServer(async (request, response) => {
     try {
       const ip = clientIp(request);
@@ -204,7 +231,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
       }
       const pathname = new URL(request.url, `http://${host}`).pathname;
       if (pathname === '/api/browser/connect') {
-        if (request.headers.origin !== browserOrigin || request.headers.host !== `${host}:${server.address().port}`) {
+        if (request.headers.origin !== browserOrigin || request.headers.host !== `${host}:${boundPort}`) {
           response.writeHead(403, { 'Cache-Control': 'no-store' }); response.end(); return;
         }
         const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': browserOrigin, 'Vary': 'Origin' };
@@ -220,6 +247,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
         return;
       }
       if (pathname.startsWith('/api/')) {
+        if (!isAllowedHostHeader(request.headers.host, host, boundPort)) return send(response, 403, { error: 'Forbidden host' });
         if (!sameToken(token, request.headers['x-download-token'])) return send(response, 401, { error: 'Pairing token required' });
         if (request.method === 'POST' && pathname === '/api/browser/extension') {
           if (!onOpenExtension) throw new Error('Open the extension folder from the desktop app.');
@@ -228,7 +256,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
         }
         if (request.method === 'POST' && pathname === '/api/browser/open-manager') {
           await onOpenManager?.();
-          return send(response, 200, { ok: true, url: `http://${host}:${server.address().port}/` });
+          return send(response, 200, { ok: true, url: `http://${host}:${boundPort}/` });
         }
         if (request.method === 'POST' && pathname === '/api/media/formats') {
           const { url, mediaUrl, userAgent, referer, origin } = await readBody(request);
@@ -267,9 +295,12 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
               const info = await probeFtp(url, { signal: controller.signal, allowPrivateUrls });
               return send(response, 200, { total: info.total, name: info.filename, contentType: null, finalUrl: info.finalUrl, protocol: info.protocol });
             }
-            const info = await fetch(url, { redirect: 'follow', signal: controller.signal, headers: { Range: 'bytes=0-0', 'Accept-Encoding': 'identity' } });
+            const info = await fetchAllowed(url, { signal: controller.signal, headers: { Range: 'bytes=0-0', 'Accept-Encoding': 'identity' } }, allowPrivateUrls);
             const contentType = (info.headers.get('content-type') || '').split(';')[0].trim().toLowerCase() || null;
-            if (contentType === 'text/html') return send(response, 200, { webpage: true });
+            if (contentType === 'text/html' || /mpegurl|dash\+xml/i.test(contentType || '')) {
+              await info.body?.cancel().catch(() => {});
+              return send(response, 200, { webpage: true, contentType });
+            }
             const range = info.status === 206 ? /^bytes 0-0\/(\d+)$/.exec(info.headers.get('content-range') || '') : null;
             const total = range ? Number(range[1]) : Number(info.headers.get('content-length'));
             const name = contentDispositionFilename(info.headers.get('content-disposition'));
@@ -284,7 +315,7 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           if (!(await isAllowedUrl(url, allowPrivateUrls))) return send(response, 400, { error: 'URL is not publicly reachable' });
           const levels = Math.min(2, Math.max(0, Number.isInteger(depth) ? depth : 0));
           const wanted = new Set(Array.isArray(types) && types.length ? types.filter(type => typeof type === 'string') : Object.keys(GRAB_EXTENSIONS));
-          return send(response, 200, await crawlSite(url, levels, wanted));
+          return send(response, 200, await crawlSite(url, levels, wanted, allowPrivateUrls));
         }
         if (request.method === 'GET' && pathname === '/api/scheduler') {
           return send(response, 200, { tasks: manager.listTasks() });
@@ -318,6 +349,8 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
             if (item.segments !== undefined && (!Number.isInteger(item.segments) || item.segments < 1 || item.segments > 8)) throw invalid('Connections must be 1-8');
             if (!(await isAllowedUrl(item.url, allowPrivateUrls))) return send(response, 400, { error: `URL is not publicly reachable: ${item.url}` });
             if (item.mediaUrl && !(await isAllowedUrl(item.mediaUrl, allowPrivateUrls))) return send(response, 400, { error: 'URL is not publicly reachable' });
+            if (item.referer && !(await isAllowedUrl(item.referer, allowPrivateUrls))) return send(response, 400, { error: 'URL is not publicly reachable' });
+            if (item.origin && !(await isAllowedUrl(item.origin, allowPrivateUrls))) return send(response, 400, { error: 'URL is not publicly reachable' });
           }
           const ids = [];
           for (const item of items) {
@@ -345,11 +378,11 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
           return send(response, 200, { ok: true });
         }
         if (request.method === 'POST' && pathname === '/api/jobs') {
-          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, origin, checksum, queue, priority, startAt, paused, category, selectFile } = await readBody(request);
-          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (origin && !(await isAllowedUrl(origin, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
+          const { url, name, segments, mode, mediaUrl, userAgent, quality, usePython, referer, origin, checksum, queue, priority, startAt, paused, category, selectFile, hls } = await readBody(request);
+          if (!(await isAllowedUrl(url, allowPrivateUrls)) || (mediaUrl && !(await isAllowedUrl(mediaUrl, allowPrivateUrls))) || (referer && !(await isAllowedUrl(referer, allowPrivateUrls))) || (origin && !(await isAllowedUrl(origin, allowPrivateUrls)))) return send(response, 400, { error: 'URL is not publicly reachable' });
           let id;
           try {
-            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, origin, checksum, queue, priority, startAt, paused, category, selectFile }, Boolean(usePython));
+            id = await manager.add(url, name, segments, mode, { mediaUrl, userAgent, quality, referer, origin, hls, checksum, queue, priority, startAt, paused, category, selectFile }, Boolean(usePython));
           } catch (err) {
             if (err.statusCode) throw err;
             throw invalid(err.message);
@@ -564,10 +597,12 @@ export async function startServer({ root, dataDir, host = '127.0.0.1', listenPor
       send(response, 404, { error: 'Not found' });
     } catch (error) {
       const status = error.statusCode || 500;
+      if (status >= 500) console.error('PIDM API error:', error);
       send(response, status, { error: status >= 500 ? 'Internal server error' : error.message });
     }
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(listenPort, host, resolve));
+  boundPort = server.address().port;
   const close = async () => {
     const stopping = manager.close();
     for (const controller of inspections.keys()) controller.abort(new Error('PIDM is closing'));

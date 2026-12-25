@@ -10,6 +10,7 @@ Use Windows x64 and Node.js 24.x. From the project root:
 npm ci
 npm run setup:media
 npm run setup:ffmpeg
+npm run setup:aria2
 npm start
 ```
 
@@ -37,7 +38,7 @@ Remove credentials, private or signed URLs, internal connection tokens and perso
 npm test
 ```
 
-For UI changes, also run `npm run test:ui`. For real local video integration, enable `TEST_REAL_MEDIA` as described in the README. For packaging changes, build and exercise the packaged app after closing other PIDM instances.
+For UI changes, also run `npm run test:ui`. For real local video integration, enable `TEST_REAL_MEDIA` as described in the README. For packaging changes, build and exercise the packaged app. The packaged smoke test creates its own temporary download directory and application profile. It uses an ephemeral loopback port and avoids changing normal login or clipboard settings.
 
 `web/style.css`, `web/theme.js` and `web/icons.svg` own the shared visual assets. Run `npm run assets` to regenerate extension copies and the PNG/ICO icons from `assets/pidm.svg`.
 

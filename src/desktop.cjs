@@ -1,8 +1,16 @@
 const { app, BrowserWindow, dialog, shell, Notification, clipboard, Tray, Menu, nativeImage, ipcMain, screen } = require('electron');
-const { join } = require('node:path');
-const { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+const { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync } = require('node:fs');
 
-app.setPath('userData', join(app.getPath('appData'), 'personal-downloader'));
+// The packaged smoke test owns an isolated profile and an ephemeral port.
+const smokeRoot = process.env.PIDM_SMOKE_ROOT ? resolve(process.env.PIDM_SMOKE_ROOT) : null;
+if (smokeRoot) {
+  const profile = join(smokeRoot, 'profile');
+  mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
+} else {
+  app.setPath('userData', join(app.getPath('appData'), 'personal-downloader'));
+}
 app.setName('Ultra Download Manager');
 
 let closeService;
@@ -36,7 +44,9 @@ function saveWindowState(window) {
   try {
     if (!existsSync(app.getPath('userData'))) mkdirSync(app.getPath('userData'), { recursive: true });
     const bounds = window.getNormalBounds();
-    writeFileSync(windowStateFile, JSON.stringify({ ...bounds, maximized: window.isMaximized() }));
+    const tmp = windowStateFile + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ ...bounds, maximized: window.isMaximized() }));
+    renameSync(tmp, windowStateFile);
   } catch { /* best effort */ }
 }
 
@@ -75,6 +85,7 @@ async function api(running, path, options = {}) {
 function createTray(running) {
   const image = nativeImage.createFromPath(join(__dirname, '../assets/pidm-16.png'));
   tray = new Tray(image);
+  let lastActiveState = null;
   const refresh = async () => {
     try {
       const stats = running.manager.stats();
@@ -82,16 +93,20 @@ function createTray(running) {
       tray.setToolTip(active
         ? `Ultra Download Manager — ${formatBytes(stats.speed)}/s · ${active} active`
         : 'Ultra Download Manager');
-      tray.setContextMenu(Menu.buildFromTemplate([
-        { label: 'Show Main Window', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-        { type: 'separator' },
-        { label: 'Pause All', enabled: active > 0, click: () => api(running, 'api/jobs/pause-all', { method: 'POST' }).catch(() => {}) },
-        { label: 'Resume All', click: () => api(running, 'api/jobs/resume-all', { method: 'POST' }).catch(() => {}) },
-        { label: 'Open Download Folder', click: () => shell.openPath(running.manager.root) },
-        { label: 'Settings', click: () => { mainWindow?.show(); mainWindow?.focus(); mainWindow?.webContents.send('pidm:open-settings'); } },
-        { type: 'separator' },
-        { label: 'Exit', click: () => app.quit() }
-      ]));
+      const hasActive = active > 0;
+      if (lastActiveState !== hasActive) {
+        lastActiveState = hasActive;
+        tray.setContextMenu(Menu.buildFromTemplate([
+          { label: 'Show Main Window', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
+          { type: 'separator' },
+          { label: 'Pause All', enabled: hasActive, click: () => api(running, 'api/jobs/pause-all', { method: 'POST' }).catch(() => {}) },
+          { label: 'Resume All', click: () => api(running, 'api/jobs/resume-all', { method: 'POST' }).catch(() => {}) },
+          { label: 'Open Download Folder', click: () => shell.openPath(running.manager.root) },
+          { label: 'Settings', click: () => { mainWindow?.show(); mainWindow?.focus(); mainWindow?.webContents.send('pidm:open-settings'); } },
+          { type: 'separator' },
+          { label: 'Exit', click: () => app.quit() }
+        ]));
+      }
     } catch { /* tray refresh is best-effort */ }
   };
   refresh();
@@ -117,6 +132,7 @@ if (primary) app.whenReady().then(async () => {
   const userData = app.getPath('userData');
   const running = await startServer({
     dataDir: userData,
+    ...(smokeRoot ? { root: join(smokeRoot, 'downloads'), listenPort: 0 } : {}),
     allowPrivateUrls: process.env.PIDM_ALLOW_PRIVATE_URLS === '1',
     onAutoShutdown: async () => app.quit(),
     onOpenExtension: async () => {
@@ -136,46 +152,47 @@ if (primary) app.whenReady().then(async () => {
       const error = await shell.openPath(path);
       if (error) throw new Error(error);
     },
-    onLaunchAtLogin: enabled => { app.setLoginItemSettings({ openAtLogin: enabled }); },
+    onLaunchAtLogin: enabled => { if (!smokeRoot) app.setLoginItemSettings({ openAtLogin: enabled }); },
     onChange: jobs => {
       const current = new Map();
       for (const job of jobs) {
         const before = previousJobs.get(job.id);
-        if (before && before.status !== job.status && (job.status === 'completed' || job.status === 'failed')) showJobNotification(job, running.manager);
+        if (!smokeRoot && before && before.status !== job.status && (job.status === 'completed' || job.status === 'failed')) showJobNotification(job, running.manager);
         current.set(job.id, job);
       }
       previousJobs = current;
     }
   });
-  if (running.manager.root && running.manager.root !== userData) {
-    for (const name of ['downloads.json', 'settings.json', 'analytics.json', '.api-token']) {
-      try {
-        const file = join(running.manager.root, name);
-        if (existsSync(file)) {
-          const target = join(userData, name);
-          if (!existsSync(target)) copyFileSync(file, target);
-          rmSync(file, { force: true });
-        }
-      } catch { /* best effort */ }
-    }
-  }
   closeService = running.close;
-  app.setLoginItemSettings({ openAtLogin: running.manager.launchAtLogin });
+  if (!smokeRoot) app.setLoginItemSettings({ openAtLogin: running.manager.launchAtLogin });
+  const trustedOrigin = new URL(running.url).origin;
+  const isTrustedSender = event => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+    try { return new URL(event.senderFrame?.url || event.sender.getURL()).origin === trustedOrigin; }
+    catch { return false; }
+  };
   ipcMain.handle('pidm:window', (event, action) => {
+    if (!isTrustedSender(event)) return { ok: false };
     const window = BrowserWindow.fromWebContents(event.sender);
     if (!window) return { ok: false };
     if (action === 'minimize') window.minimize();
     else if (action === 'maximize' || action === 'maximize-toggle') window.isMaximized() ? window.unmaximize() : window.maximize();
     else if (action === 'close') window.close();
+    else if (action === 'quit') app.quit();
     else if (action === 'state') return { maximized: window.isMaximized() };
     return { ok: true };
   });
   ipcMain.handle('pidm:pick-directory', async event => {
+    if (!isTrustedSender(event)) return null;
     const window = BrowserWindow.fromWebContents(event.sender);
     const result = await dialog.showOpenDialog(window, { title: 'Choose destination folder', properties: ['openDirectory', 'createDirectory'], defaultPath: running.manager.root });
     return result.canceled ? null : result.filePaths[0] || null;
   });
-  ipcMain.handle('pidm:open-settings', () => { mainWindow?.webContents.send('pidm:open-settings'); return { ok: true }; });
+  ipcMain.handle('pidm:open-settings', event => {
+    if (!isTrustedSender(event)) return { ok: false };
+    mainWindow?.webContents.send('pidm:open-settings');
+    return { ok: true };
+  });
   const restored = loadWindowState();
   const window = new BrowserWindow({
     width: restored?.width ?? 1240,
@@ -202,8 +219,15 @@ if (primary) app.whenReady().then(async () => {
   window.on('resize', persistStateSoon);
   window.on('move', persistStateSoon);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      if (new URL(targetUrl).origin !== trustedOrigin) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
   await window.loadURL(running.url);
-  createTray(running);
+  if (!smokeRoot) createTray(running);
   if (running.manager.startMinimized) window.hide();
   window.on('close', event => {
     if (!quitting && running.manager.closeToTray) {
@@ -223,11 +247,15 @@ if (primary) app.whenReady().then(async () => {
       }
     } catch { /* clipboard unavailable */ }
   };
-  pollClipboard();
-  clipboardTimer = setInterval(pollClipboard, 1500);
+  if (smokeRoot) {
+    writeFileSync(join(smokeRoot, 'ready.json'), JSON.stringify({ url: running.url, pid: process.pid }));
+  } else {
+    pollClipboard();
+    clipboardTimer = setInterval(pollClipboard, 1500);
+  }
 }).catch(error => {
   console.error(error);
-  dialog.showErrorBox('PIDM', error.code === 'EADDRINUSE' ? 'Another downloader is using the local connection. Close the other copy and open PIDM again.' : error.message);
+  if (!smokeRoot) dialog.showErrorBox('PIDM', error.code === 'EADDRINUSE' ? 'Another downloader is using the local connection. Close the other copy and open PIDM again.' : error.message);
   app.quit();
 });
 

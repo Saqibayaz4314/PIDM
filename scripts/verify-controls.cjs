@@ -400,8 +400,8 @@ app.whenReady().then(async () => {
   }
   assert.equal(limitNow, 0, 'settings speed limit input removes the limit');
   await evaluate('document.querySelector("#reset-settings").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent === "Reset")');
-  await evaluate('[...document.querySelectorAll(".toast button")].find(b => b.textContent === "Reset").click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent === "Reset")');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].find(b => b.textContent === "Reset").click()');
   await wait('document.querySelector("#settings-status").textContent.includes("restored")');
   const reset = (await apiJson('/api/settings')).json;
   assert.equal(reset.defaultQueue, 'main');
@@ -437,8 +437,8 @@ app.whenReady().then(async () => {
   assert.ok(await evaluate('document.querySelector("#task-date").value.length > 0'), 'clear form resets the date');
   assert.equal((await apiJson('/api/scheduler')).json.tasks.length, 1, 'clear form does not delete saved tasks');
   await evaluate('document.querySelector("#sched-tasks .task-actions [data-action=remove]").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent === "Delete")');
-  await evaluate('[...document.querySelectorAll(".toast button")].find(b => b.textContent === "Delete").click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent === "Delete")');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].find(b => b.textContent === "Delete").click()');
   await wait('document.querySelector("#sched-tasks").textContent.includes("No tasks yet")');
   assert.equal((await apiJson('/api/scheduler')).json.tasks.length, 0);
   await evaluate('document.querySelector("#close-scheduler").click()');
@@ -462,8 +462,8 @@ app.whenReady().then(async () => {
   await delay(300);
   assert.equal((await apiJson('/api/queues')).json.queues['audit-q'].maxDownloads, 2);
   await evaluate('document.querySelector("#qm-delete").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent === "Delete")');
-  await evaluate('[...document.querySelectorAll(".toast button")].filter(b => b.textContent === "Delete").pop().click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent === "Delete")');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].filter(b => b.textContent === "Delete").pop().click()');
   await delay(1500);
   const queueState = await evaluate('({ status: document.querySelector("#qm-status").textContent, list: document.querySelector("#qm-list").textContent, toasts: [...document.querySelectorAll(".toast")].map(t => t.textContent) })');
   assert.equal(queueState.list.includes('audit-q'), false, 'queue still listed after delete: ' + JSON.stringify(queueState));
@@ -501,9 +501,24 @@ app.whenReady().then(async () => {
   assert.equal(await evaluate('document.querySelector("#progress-open-folder").disabled'), true, 'open folder stays disabled while the file is incomplete');
   await evaluate('document.querySelector("#progress-pause").click()');
   await wait(`(${rowStatus('progress-ui.bin')}) === "paused"`);
+  for (const close of ['close-confirm', 'cancel-confirm', 'escape', 'backdrop']) {
+    await evaluate('document.querySelector("#progress-cancel").click()');
+    await wait('document.querySelector("#confirm-dialog").open');
+    assert.equal(await evaluate('document.activeElement.id'), 'cancel-confirm');
+    if (close === 'escape') {
+      await evaluate('document.querySelector("#confirm-dialog").dispatchEvent(new Event("cancel", { cancelable: true }))');
+    } else if (close === 'backdrop') {
+      await evaluate('document.querySelector("#confirm-dialog").dispatchEvent(new MouseEvent("click", { clientX: -1 }))');
+    } else {
+      await evaluate('document.getElementById("' + close + '").click()');
+    }
+    assert.equal(await evaluate('document.querySelector("#confirm-dialog").open'), false);
+    assert.equal(await evaluate('document.querySelector("#progress-dialog").open'), true);
+    assert.ok(running.manager.jobs.has(progressId));
+  }
   await evaluate('document.querySelector("#progress-cancel").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent === "Remove")');
-  await evaluate('[...document.querySelectorAll(".toast button")].filter(b => b.textContent === "Remove").pop().click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent === "Remove")');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].filter(b => b.textContent === "Remove").pop().click()');
   await wait('document.querySelector("#progress-dialog").open === false');
   await wait(`!(${rowByTitle('progress-ui.bin')})`);
   // reveal path on a completed job (Downloads menu -> Open folder)
@@ -525,8 +540,8 @@ app.whenReady().then(async () => {
   await evaluate('document.querySelector("#tb-resume").click()');
   await delay(300);
   await evaluate('document.querySelector("#tb-delete-all").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent.includes("Delete"))');
-  await evaluate('[...document.querySelectorAll(".toast button")].filter(b => b.textContent.includes("Delete")).pop().click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent.includes("Delete"))');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].filter(b => b.textContent.includes("Delete")).pop().click()');
   await delay(2000);
   await wait('document.querySelectorAll(".job:not([hidden])").length === 0');
   assert.equal(await evaluate('document.querySelector("#empty-state").hidden'), false);
@@ -537,6 +552,7 @@ app.whenReady().then(async () => {
   // --- Phase 20: keyboard shortcuts (Ctrl+N, Escape) and window controls
   window.show();
   window.focus();
+  window.webContents.focus();
   await delay(500);
   window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'N', modifiers: ['control'] });
   window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'N', modifiers: ['control'] });
@@ -591,8 +607,8 @@ app.whenReady().then(async () => {
   await evaluate('document.querySelector("#close-analytics").click()');
   await wait('document.querySelector("#history-dialog").open === true');
   await evaluate('document.querySelector("#history-clear").click()');
-  await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent.includes("Clear history"))');
-  await evaluate('[...document.querySelectorAll(".toast button")].find(b => b.textContent.includes("Clear history")).click()');
+  await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent.includes("Clear history"))');
+  await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].find(b => b.textContent.includes("Clear history")).click()');
   await wait('document.querySelectorAll("#history-list .history-row").length === 0');
   assert.ok(historyCount >= 3, 'expected terminal events in history, got ' + historyCount);
   await evaluate('document.querySelector("#close-history").click()');

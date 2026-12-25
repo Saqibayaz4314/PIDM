@@ -51,7 +51,8 @@ test('python downloader reconstructs exact bytes with multiple connections', asy
   }
 });
 
-test('python downloader resumes from existing partial staging', async () => {
+test('python downloader repairs gaps and reuses only verified segments', async () => {
+  const starts = [];
   const { root, source, url } = await setup((req, res) => {
     const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
     const start = m ? Number(m[1]) : 0;
@@ -65,11 +66,21 @@ test('python downloader resumes from existing partial staging', async () => {
   });
   try {
     const output = join(root, 'resume.bin');
-    // Write a partial staging file to simulate resume
+    // A later worker completed first, leaving an invalid prefix.
     const fs = await import('node:fs/promises');
     const staging = output + '.pidm-part';
-    await fs.writeFile(staging, data.subarray(0, 1024));
+    const { createHash } = await import('node:crypto');
+    const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+    const half = data.length / 2;
+    await fs.writeFile(staging, Buffer.concat([Buffer.alloc(half), data.subarray(half)]));
+    await fs.writeFile(staging + '.json', JSON.stringify({
+      identity: [hash(url), data.length, '"py-v2"', null],
+      parts: { ['0-' + (half - 1)]: hash(data.subarray(0, half)),
+        [half + '-' + (data.length - 1)]: hash(data.subarray(half)) }
+    }));
+    source.on('request', req => starts.push(req.headers.range));
     await pythonDownload(url, output, 2);
+    assert.deepEqual(starts, ['bytes=0-0', 'bytes=0-' + (half - 1)]);
     assert.deepEqual(await readFile(output), data);
   } finally {
     source.closeAllConnections();
@@ -87,8 +98,8 @@ test('DownloadManager invokes the Python booster with the real Python script', a
     res.writeHead(m ? 206 : 200, { 'Content-Length': body.length, ETag: '"py-manager"', ...(m ? { 'Content-Range': `bytes ${start}-${end}/${data.length}` } : {}) });
     res.end(body);
   });
+  const manager = new DownloadManager(root, undefined, { pythonEnabled: true });
   try {
-    const manager = new DownloadManager(root, undefined, { pythonEnabled: true });
     await manager.init();
     const id = await manager.add(url, 'manager-python.bin', 4, 'direct', {}, true);
     for (let i = 0; i < 200; i++) {
@@ -98,6 +109,7 @@ test('DownloadManager invokes the Python booster with the real Python script', a
     assert.equal(manager.jobs.get(id).status, 'completed', manager.jobs.get(id).error);
     assert.deepEqual(await readFile(join(root, 'manager-python.bin')), data);
   } finally {
+    await manager.close();
     source.closeAllConnections();
     await new Promise(resolve => source.close(resolve));
     await rm(root, { recursive: true, force: true });
@@ -113,6 +125,27 @@ test('Python booster defaults off and stays off after settings reset', async () 
     await manager.resetSettings();
     assert.equal(manager.pythonEnabled, false, 'resetSettings must not silently enable the booster');
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('python downloader single-stream reports cumulative progress', async () => {
+  const payload = Buffer.alloc(600 * 1024, 42);
+  const { root, source, url } = await setup((req, res) => {
+    res.writeHead(200, { 'Content-Length': payload.length, 'Content-Type': 'application/octet-stream' });
+    res.end(payload);
+  });
+  try {
+    const output = join(root, 'single.bin');
+    const result = await execute(python, [script, url, output, '2'], { windowsHide: true });
+    const matches = [...result.stderr.matchAll(/Progress:\s*([\d,]+)\s*\/\s*([\d,]+)/g)];
+    assert.ok(matches.length >= 1, 'expected progress output');
+    const values = matches.map(m => Number(m[1].replace(/,/g, '')));
+    assert.equal(values.at(-1), payload.length, 'final progress must equal full file size');
+    assert.deepEqual(await readFile(output), payload);
+  } finally {
+    source.closeAllConnections();
+    await new Promise(resolve => source.close(resolve));
     await rm(root, { recursive: true, force: true });
   }
 });

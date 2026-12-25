@@ -14,7 +14,7 @@ export class Updater {
     if (!GITHUB_API) return { available: false, current: this.currentVersion, error: 'Updates are not configured for this build.' };
     let response;
     try {
-      response = await this.fetch(GITHUB_API, { headers: { Accept: 'application/vnd.github+json' }, redirect: 'follow' });
+      response = await this.fetch(GITHUB_API, { signal: AbortSignal.timeout(10000), headers: { Accept: 'application/vnd.github+json' }, redirect: 'follow' });
     } catch (error) {
       return { available: false, current: this.currentVersion, error: 'Unable to reach the update server.' };
     }
@@ -29,7 +29,7 @@ export class Updater {
       latest,
       body: release.body || '',
       url: asset.browser_download_url || release.html_url,
-      sha256: release.body ? this._extractSha256(release.body, asset.name) : null,
+      sha256: release.body && asset.name ? this._extractSha256(release.body, asset.name) : null,
       publishedAt: release.published_at
     };
   }

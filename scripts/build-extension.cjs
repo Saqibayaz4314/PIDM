@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const extensionDir = path.join(root, 'extension');
@@ -25,8 +25,11 @@ function zipDirectory(sourceDir, zipPath, manifestOverride) {
 
     if (fs.existsSync(zipPath)) fs.rmSync(zipPath);
 
-    // Use PowerShell Compress-Archive for standard zip creation
-    execSync(`powershell -NoProfile -Command "Compress-Archive -Path '${tempDir}\\*' -DestinationPath '${zipPath}' -Force"`);
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', 'Compress-Archive -Path (Join-Path $env:PIDM_EXT_SRC "*") -DestinationPath $env:PIDM_EXT_ZIP -Force'],
+      { env: { ...process.env, PIDM_EXT_SRC: tempDir, PIDM_EXT_ZIP: zipPath }, windowsHide: true }
+    );
     console.log(`Created ${path.basename(zipPath)} (${(fs.statSync(zipPath).size / 1024).toFixed(1)} KB)`);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

@@ -4,20 +4,43 @@ import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { basename } from 'node:path';
 
+const PRIVATE_NETS = new net.BlockList();
+PRIVATE_NETS.addSubnet('0.0.0.0', 8, 'ipv4');
+PRIVATE_NETS.addSubnet('10.0.0.0', 8, 'ipv4');
+PRIVATE_NETS.addSubnet('100.64.0.0', 10, 'ipv4');
+PRIVATE_NETS.addSubnet('127.0.0.0', 8, 'ipv4');
+PRIVATE_NETS.addSubnet('169.254.0.0', 16, 'ipv4');
+PRIVATE_NETS.addSubnet('172.16.0.0', 12, 'ipv4');
+PRIVATE_NETS.addSubnet('192.0.0.0', 24, 'ipv4');
+PRIVATE_NETS.addSubnet('192.168.0.0', 16, 'ipv4');
+PRIVATE_NETS.addSubnet('198.18.0.0', 15, 'ipv4');
+PRIVATE_NETS.addSubnet('224.0.0.0', 4, 'ipv4');
+PRIVATE_NETS.addSubnet('240.0.0.0', 4, 'ipv4');
+PRIVATE_NETS.addAddress('::', 'ipv6');
+PRIVATE_NETS.addAddress('::1', 'ipv6');
+PRIVATE_NETS.addSubnet('fc00::', 7, 'ipv6');
+PRIVATE_NETS.addSubnet('fe80::', 10, 'ipv6');
+PRIVATE_NETS.addSubnet('ff00::', 8, 'ipv6');
+
+function parseMappedIpv4(ip) {
+  const dotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (dotted && isIP(dotted[1]) === 4) return dotted[1];
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  if (!hex) return null;
+  const hi = parseInt(hex[1], 16);
+  const lo = parseInt(hex[2], 16);
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
 export function isPrivateIp(address) {
-  const ip = String(address || '').toLowerCase().replace(/^::ffff:/, '');
+  const ip = String(address || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!ip) return true;
-  if (ip === '::1' || ip === '0.0.0.0' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) return true;
-  const octets = ip.split('.').map(Number);
-  return octets.length === 4 && (
-    octets[0] === 0 ||
-    octets[0] === 10 ||
-    octets[0] === 127 ||
-    (octets[0] === 169 && octets[1] === 254) ||
-    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-    (octets[0] === 192 && octets[1] === 168) ||
-    (octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127)
-  );
+  const mapped = parseMappedIpv4(ip);
+  if (mapped) return PRIVATE_NETS.check(mapped, 'ipv4');
+  const family = isIP(ip);
+  if (family === 4) return PRIVATE_NETS.check(ip, 'ipv4');
+  if (family === 6) return PRIVATE_NETS.check(ip, 'ipv6');
+  return true;
 }
 
 export async function resolveFtpHost(hostname, allowPrivateUrls = false) {
@@ -392,13 +415,13 @@ export async function downloadFtp(url, { offset = 0, signal, allowPrivateUrls = 
       };
 
       dataSocket.on('data', chunk => {
-        stallTimer();
+        clearTimeout(timer);
         dataSocket.pause();
         processing = processing.then(async () => {
           signal?.throwIfAborted();
           if (onData) await onData(chunk);
         }).then(() => {
-          if (!finished && !dataSocket.destroyed) dataSocket.resume();
+          if (!finished && !dataSocket.destroyed) { stallTimer(); dataSocket.resume(); }
         }, err => fail(err));
       });
 

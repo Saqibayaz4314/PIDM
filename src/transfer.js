@@ -31,8 +31,9 @@ export function describeHttpError(status) {
 }
 
 export class TransferError extends Error {
-  constructor(message, { retryable = false, retryAfter = 0 } = {}) {
+  constructor(message, { retryable = false, retryAfter = 0, status } = {}) {
     super(message);
+    this.status = status;
     this.retryable = retryable;
     this.retryAfter = retryAfter;
   }
@@ -45,11 +46,63 @@ export function retryAfter(value, now = Date.now()) {
   return Number.isFinite(date) ? Math.max(0, date - now) : 0;
 }
 
-export async function executeFetch(url, options = {}, proxy = null) {
-  if (!proxy || !proxy.enabled || !proxy.host) {
-    return fetch(url, options);
-  }
+function createByteReader(socket, signal) {
+  let buf = Buffer.alloc(0);
+  let failure = null;
+  let pending = null;
+  const check = () => {
+    if (!pending) return;
+    if (buf.length >= pending.count) {
+      const { count, resolve } = pending;
+      pending = null;
+      const head = buf.subarray(0, count);
+      buf = buf.subarray(count);
+      resolve(head);
+    } else if (failure) {
+      const { reject } = pending;
+      pending = null;
+      reject(failure);
+    }
+  };
+  const onData = chunk => { buf = buf.length ? Buffer.concat([buf, chunk]) : chunk; check(); };
+  const onError = err => { failure = failure || err; check(); };
+  const onClose = () => { failure = failure || new Error('SOCKS5 connection closed unexpectedly'); check(); };
+  const onAbort = () => {
+    failure = signal.reason || new Error('Aborted');
+    socket.destroy();
+    check();
+  };
+  socket.on('data', onData);
+  socket.once('error', onError);
+  socket.once('close', onClose);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  return {
+    read(count) {
+      if (signal?.aborted) return Promise.reject(signal.reason || new Error('Aborted'));
+      if (buf.length >= count) {
+        const head = buf.subarray(0, count);
+        buf = buf.subarray(count);
+        return Promise.resolve(head);
+      }
+      if (failure) return Promise.reject(failure);
+      return new Promise((resolve, reject) => {
+        pending = { count, resolve, reject };
+      });
+    },
+    detach() {
+      socket.off('data', onData);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+      const rest = buf;
+      buf = Buffer.alloc(0);
+      return rest;
+    }
+  };
+}
 
+async function executeProxyOnce(url, options, proxy) {
+  if (proxy.auth && !proxy.username) throw new Error('Re-enter your proxy credentials in Settings before downloading.');
   const parsed = new URL(url);
   const isHttps = parsed.protocol === 'https:';
   const proxyHost = proxy.host;
@@ -57,79 +110,88 @@ export async function executeFetch(url, options = {}, proxy = null) {
   const proxyAuthHeader = proxy.auth && proxy.username
     ? 'Basic ' + Buffer.from(`${proxy.username}:${proxy.password || ''}`).toString('base64')
     : null;
+  const signal = options.signal;
 
   if (proxy.type === 'socks5') {
-    return new Promise((resolve, reject) => {
-      const socket = net.connect(proxyPort, proxyHost);
-      socket.once('error', reject);
-      socket.once('connect', () => {
-        const auth = proxy.auth && proxy.username ? { username: proxy.username, password: proxy.password || '' } : null;
-        if (auth) socket.write(Buffer.from([0x05, 0x01, 0x02]));
-        else socket.write(Buffer.from([0x05, 0x01, 0x00]));
-
-        socket.once('data', greeting => {
-          if (greeting[0] !== 0x05) return reject(new Error('Invalid SOCKS5 greeting'));
-          const sendConnect = () => {
-            const hostBuf = Buffer.from(parsed.hostname);
-            const req = Buffer.alloc(7 + hostBuf.length);
-            req[0] = 0x05; req[1] = 0x01; req[2] = 0x00; req[3] = 0x03;
-            req[4] = hostBuf.length;
-            hostBuf.copy(req, 5);
-            req.writeUInt16BE(Number(parsed.port) || (isHttps ? 443 : 80), 5 + hostBuf.length);
-            socket.write(req);
-            socket.once('data', reply => {
-              if (reply[0] === 0x05 && reply[1] === 0x00) {
-                if (isHttps) {
-                  const tlsSocket = tls.connect({ socket, servername: parsed.hostname }, () => {
-                    const req = https.request(parsed, {
-                      createConnection: () => tlsSocket,
-                      headers: options.headers,
-                      method: options.method || 'GET',
-                      signal: options.signal
-                    }, inc => {
-                      resolve(new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers }));
-                    });
-                    req.on('error', reject);
-                    req.end();
-                  });
-                  tlsSocket.on('error', reject);
-                } else {
-                  const req = http.request(parsed, {
-                    createConnection: () => socket,
-                    headers: options.headers,
-                    method: options.method || 'GET',
-                    signal: options.signal
-                  }, inc => {
-                    resolve(new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers }));
-                  });
-                  req.on('error', reject);
-                  req.end();
-                }
-              } else {
-                reject(new Error(`SOCKS5 CONNECT failed with code ${reply[1]}`));
-              }
-            });
-          };
-
-          if (greeting[1] === 0x02 && auth) {
-            const u = Buffer.from(auth.username);
-            const p = Buffer.from(auth.password);
-            const authBuf = Buffer.alloc(3 + u.length + p.length);
-            authBuf[0] = 0x01; authBuf[1] = u.length; u.copy(authBuf, 2);
-            authBuf[2 + u.length] = p.length; p.copy(authBuf, 3 + u.length);
-            socket.write(authBuf);
-            socket.once('data', res => {
-              if (res[1] === 0x00) sendConnect();
-              else reject(new Error('SOCKS5 auth failed'));
-            });
-          } else if (greeting[1] === 0x00) {
-            sendConnect();
-          } else {
-            reject(new Error(`Unsupported SOCKS5 auth: ${greeting[1]}`));
-          }
-        });
+    const hostBuf = Buffer.from(parsed.hostname);
+    if (hostBuf.length > 255) throw new Error('Hostname too long for SOCKS5 proxy');
+    signal?.throwIfAborted();
+    const socket = net.connect(proxyPort, proxyHost);
+    const reader = createByteReader(socket, signal);
+    try {
+      await new Promise((resolve, reject) => {
+        const onErr = err => { signal?.removeEventListener('abort', onAbort); reject(err); };
+        const onConn = () => { socket.off('error', onErr); signal?.removeEventListener('abort', onAbort); resolve(); };
+        const onAbort = () => { socket.off('error', onErr); socket.off('connect', onConn); socket.destroy(); reject(signal.reason || new Error('Aborted')); };
+        if (signal?.aborted) return onAbort();
+        socket.once('error', onErr);
+        socket.once('connect', onConn);
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
-    });
+      const auth = proxy.auth && proxy.username ? { username: proxy.username, password: proxy.password || '' } : null;
+      socket.write(Buffer.from(auth ? [0x05, 0x01, 0x02] : [0x05, 0x01, 0x00]));
+      const greeting = await reader.read(2);
+      if (greeting[0] !== 0x05) throw new Error('Invalid SOCKS5 greeting');
+      if (greeting[1] === 0x02 && auth) {
+        const u = Buffer.from(auth.username);
+        const p = Buffer.from(auth.password);
+        if (u.length > 255 || p.length > 255) throw new Error('SOCKS5 credentials exceed 255 bytes');
+        const authBuf = Buffer.alloc(3 + u.length + p.length);
+        authBuf[0] = 0x01; authBuf[1] = u.length; u.copy(authBuf, 2);
+        authBuf[2 + u.length] = p.length; p.copy(authBuf, 3 + u.length);
+        socket.write(authBuf);
+        const authRes = await reader.read(2);
+        if (authRes[1] !== 0x00) throw new Error('SOCKS5 auth failed');
+      } else if (greeting[1] !== 0x00) {
+        throw new Error(`Unsupported SOCKS5 auth: ${greeting[1]}`);
+      }
+      const reqBuf = Buffer.alloc(7 + hostBuf.length);
+      reqBuf[0] = 0x05; reqBuf[1] = 0x01; reqBuf[2] = 0x00; reqBuf[3] = 0x03;
+      reqBuf[4] = hostBuf.length;
+      hostBuf.copy(reqBuf, 5);
+      reqBuf.writeUInt16BE(Number(parsed.port) || (isHttps ? 443 : 80), 5 + hostBuf.length);
+      socket.write(reqBuf);
+      const replyHead = await reader.read(4);
+      if (replyHead[0] !== 0x05 || replyHead[1] !== 0x00) {
+        throw new Error(`SOCKS5 CONNECT failed with code ${replyHead[1]}`);
+      }
+      const atyp = replyHead[3];
+      if (atyp === 0x01) await reader.read(6);
+      else if (atyp === 0x04) await reader.read(18);
+      else if (atyp === 0x03) {
+        const lenBuf = await reader.read(1);
+        await reader.read(lenBuf[0] + 2);
+      } else {
+        throw new Error(`Unsupported SOCKS5 address type: ${atyp}`);
+      }
+      const leftover = reader.detach();
+      if (leftover.length) socket.unshift(leftover);
+      const transport = isHttps
+        ? await new Promise((resolve, reject) => {
+          const tlsSocket = tls.connect({ socket, servername: parsed.hostname }, () => resolve(tlsSocket));
+          tlsSocket.once('error', err => { socket.destroy(); reject(err); });
+        })
+        : socket;
+      const client = isHttps ? https : http;
+      return await new Promise((resolve, reject) => {
+        const req = client.request(parsed, {
+          createConnection: () => transport,
+          headers: options.headers,
+          method: options.method || 'GET',
+          signal
+        }, inc => {
+          const res = new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers });
+          Object.defineProperty(res, 'url', { value: parsed.href });
+          resolve(res);
+        });
+        req.on('error', err => { transport.destroy(); reject(err); });
+        req.end();
+      });
+    } catch (error) {
+      reader.detach();
+      socket.destroy();
+      throw error;
+    }
   }
 
   // HTTP / HTTPS proxy
@@ -144,7 +206,7 @@ export async function executeFetch(url, options = {}, proxy = null) {
           Host: `${parsed.hostname}:${parsed.port || 443}`,
           ...(proxyAuthHeader ? { 'Proxy-Authorization': proxyAuthHeader } : {})
         },
-        signal: options.signal
+        signal
       });
       connectReq.on('connect', (res, socket) => {
         if (res.statusCode !== 200) {
@@ -156,36 +218,56 @@ export async function executeFetch(url, options = {}, proxy = null) {
             createConnection: () => tlsSocket,
             headers: options.headers,
             method: options.method || 'GET',
-            signal: options.signal
+            signal
           }, inc => {
-            resolve(new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers }));
+            const response = new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers });
+            Object.defineProperty(response, 'url', { value: parsed.href });
+            resolve(response);
           });
-          req.on('error', reject);
+          req.on('error', err => { tlsSocket.destroy(); reject(err); });
           req.end();
         });
-        tlsSocket.on('error', reject);
+        tlsSocket.on('error', err => { socket.destroy(); reject(err); });
       });
       connectReq.on('error', reject);
       connectReq.end();
     });
-  } else {
-    return new Promise((resolve, reject) => {
-      const headers = { ...options.headers, Host: parsed.host };
-      if (proxyAuthHeader) headers['Proxy-Authorization'] = proxyAuthHeader;
-      const req = http.request({
-        host: proxyHost,
-        port: proxyPort,
-        method: options.method || 'GET',
-        path: parsed.href,
-        headers,
-        signal: options.signal
-      }, inc => {
-        resolve(new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers }));
-      });
-      req.on('error', reject);
-      req.end();
-    });
   }
+  return new Promise((resolve, reject) => {
+    const headers = { ...options.headers, Host: parsed.host };
+    if (proxyAuthHeader) headers['Proxy-Authorization'] = proxyAuthHeader;
+    const req = http.request({
+      host: proxyHost,
+      port: proxyPort,
+      method: options.method || 'GET',
+      path: parsed.href,
+      headers,
+      signal
+    }, inc => {
+      const response = new Response(Readable.toWeb(inc), { status: inc.statusCode, statusText: inc.statusMessage, headers: inc.headers });
+      Object.defineProperty(response, 'url', { value: parsed.href });
+      resolve(response);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export async function executeFetch(url, options = {}, proxy = null) {
+  if (!proxy || !proxy.enabled || !proxy.host) {
+    return fetch(url, options);
+  }
+  const follow = options.redirect !== 'manual' && options.redirect !== 'error';
+  let current = url;
+  for (let hop = 0; hop <= 10; hop++) {
+    const response = await executeProxyOnce(current, options, proxy);
+    if (!follow || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+    const location = response.headers.get('location');
+    if (!location) return response;
+    await response.body?.cancel().catch(() => {});
+    current = new URL(location, current).href;
+  }
+  throw new Error('Too many redirects');
 }
 
 // A lease covers the response body, not just receipt of the HTTP headers.
@@ -289,7 +371,7 @@ export class TransferPool {
       if (!response.ok) {
         const delay = retryAfter(response.headers.get('retry-after'));
         if ([429, 503].includes(response.status) && delay) this.cooldowns.set(host, Math.max(this.cooldowns.get(host) || 0, Date.now() + delay));
-        throw new TransferError(describeHttpError(response.status), { retryable: transient.has(response.status), retryAfter: delay });
+        throw new TransferError(describeHttpError(response.status), { status: response.status, retryable: transient.has(response.status), retryAfter: delay });
       }
       return await consume(response, pulse, combined);
     } catch (error) {

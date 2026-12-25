@@ -202,11 +202,11 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
 
   // Avoid duplicate concurrent submission of the exact same URL within 3 seconds
   const now = Date.now();
-  const lastTime = recentlySent.get(url);
+  const lastTime = recentlySent.get(cleanUrl);
   if (lastTime && (now - lastTime) < 3000) {
     return { ok: true, duplicateSuppressed: true };
   }
-  recentlySent.set(url, now);
+  recentlySent.set(cleanUrl, now);
   if (recentlySent.size > 100) {
     const firstKey = recentlySent.keys().next().value;
     recentlySent.delete(firstKey);
@@ -215,7 +215,7 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
   try {
     if (effectiveMode === 'video') {
       const { id } = await api('jobs', {
-        url: cleanUrl, mode: effectiveMode, segments: browserMedia.segments ?? 4, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
+        url: cleanUrl, mode: effectiveMode, hls: browserMedia.hls === true, segments: browserMedia.segments ?? 4, mediaUrl: browserMedia.mediaUrl, userAgent: browserMedia.userAgent,
         referer: browserMedia.referer, origin: browserMedia.origin, name: browserMedia.name, quality: browserMedia.quality ?? 'best', usePython: false,
       });
       await markBadge(true);
@@ -228,6 +228,7 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
     await markBadge(true);
     return { ok: true, id };
   } catch (error) {
+    if (recentlySent.get(cleanUrl) === now) recentlySent.delete(cleanUrl);
     console.warn('PIDM:', error);
     await markBadge(false);
     return { ok: false, error: error.message };
@@ -236,11 +237,11 @@ async function sendUrl(url, mode = 'auto', browserMedia = {}) {
 
 async function sendContentMessage(tabId, message) {
   try {
-    await chrome.tabs.sendMessage(tabId, message);
+    return await chrome.tabs.sendMessage(tabId, message);
   } catch {
     try {
       await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
-      await chrome.tabs.sendMessage(tabId, message);
+      return await chrome.tabs.sendMessage(tabId, message);
     } catch (error) {
       console.warn('PIDM: cannot inject into this page', error);
       await markBadge(false);
@@ -249,7 +250,7 @@ async function sendContentMessage(tabId, message) {
 }
 
 function shouldIntercept(downloadItem, settings) {
-  if (!settings.interceptionEnabled) return false;
+  if (settings.integrationEnabled === false || !settings.interceptionEnabled) return false;
   const url = downloadItem.finalUrl || downloadItem.url || '';
   if (!/^(?:https?:\/\/|ftps?:\/\/)/i.test(url)) return false;
 
@@ -298,31 +299,35 @@ if (chrome.downloads?.onDeterminingFilename) {
           interceptedIds.delete(first);
         }
 
-        // Cancel browser native download
-        await chrome.downloads.cancel(item.id).catch(() => {});
-        await chrome.downloads.erase({ id: item.id }).catch(() => {});
-
+        let accepted = false;
         const downloadUrl = item.finalUrl || item.url;
         const filename = item.filename ? item.filename.split(/[\\/]/).pop() : undefined;
 
         if (settings.autoDownload || !settings.showConfirm) {
-          await sendUrl(downloadUrl, 'auto', { name: filename, referer: item.referrer });
+          accepted = Boolean((await sendUrl(downloadUrl, 'auto', { name: filename, referer: item.referrer })).id);
         } else {
           // Send confirm request to active tab
           const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
           if (activeTab?.id) {
-            await sendContentMessage(activeTab.id, {
+            const reply = await sendContentMessage(activeTab.id, {
               type: 'pidm-confirm-download',
               url: downloadUrl,
               name: filename,
               size: item.fileSize > 0 ? item.fileSize : null,
               referer: item.referrer || activeTab.url
             });
+            accepted = reply?.shown === true;
           } else {
             // No active tab available; send directly to PIDM
-            await sendUrl(downloadUrl, 'auto', { name: filename, referer: item.referrer });
+            accepted = Boolean((await sendUrl(downloadUrl, 'auto', { name: filename, referer: item.referrer })).id);
           }
         }
+        // Release the native download if PIDM or the prompt was unavailable.
+        if (accepted) {
+          await chrome.downloads.cancel(item.id);
+          await chrome.downloads.erase({ id: item.id }).catch(() => {});
+        }
+        suggest();
       } catch (err) {
         console.warn('PIDM interception error:', err);
         suggest();
@@ -335,7 +340,8 @@ if (chrome.downloads?.onDeterminingFilename) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message?.type) return;
   if (message.type === 'download-url') {
-    void sendUrl(message.url, message.mode, message).then(sendResponse);
+    const hls = message.hls === true || getTabMedia(sender.tab?.id).some(s => s.kind === 'hls' && s.url === message.mediaUrl);
+    void sendUrl(message.url, message.mode, { ...message, hls }).then(sendResponse);
     return true;
   }
   if (message.type === 'download-batch') {
@@ -393,9 +399,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ok: true,
         ...result,
         streams,
-        resolvedMediaUrl: mediaUrl || result.resolvedMediaUrl,
-        resolvedReferer: referer || result.resolvedReferer,
-        resolvedOrigin: origin || result.resolvedOrigin
+        resolvedMediaUrl: result.resolvedMediaUrl || mediaUrl,
+        resolvedReferer: result.resolvedReferer || referer,
+        resolvedOrigin: result.resolvedOrigin || origin
       }))
       .catch(error => sendResponse({
         ok: false,

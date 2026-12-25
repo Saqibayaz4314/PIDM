@@ -522,8 +522,8 @@ app.whenReady().then(async () => {
     await evaluate('document.querySelector("#tb-settings").click()');
     await wait('document.querySelector("#settings-dialog").open === true');
     await evaluate('document.querySelector("#reset-settings").click()');
-    await wait('[...document.querySelectorAll(".toast button")].some(b => b.textContent === "Reset")');
-    await evaluate('[...document.querySelectorAll(".toast button")].find(b => b.textContent === "Reset").click()');
+    await wait('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].some(b => b.textContent === "Reset")');
+    await evaluate('[...document.querySelectorAll("#confirm-dialog[open] #confirm-accept")].find(b => b.textContent === "Reset").click()');
     const deadline = Date.now() + 10000;
     let settings = null;
     while (Date.now() < deadline) {

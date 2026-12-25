@@ -57,13 +57,18 @@ function launchDesktop() {
       return true;
     }
   }
-  // Dev mode fallback
+  // Dev mode fallback: avoid spawning npx.cmd directly on Windows Node 22+
+  const electronExe = join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe');
   try {
-    spawn('npx.cmd', ['electron', '.'], { cwd: join(__dirname, '..'), detached: true, stdio: 'ignore', env }).unref();
-    return true;
+    if (existsSync(electronExe)) {
+      spawn(electronExe, ['.'], { cwd: join(__dirname, '..'), detached: true, stdio: 'ignore', env }).unref();
+      return true;
+    }
   } catch {}
   return false;
 }
+
+const MAX_MESSAGE_BYTES = 1024 * 1024;
 
 function sendNativeMessage(msg) {
   const buffer = Buffer.from(JSON.stringify(msg), 'utf8');
@@ -79,6 +84,11 @@ process.stdin.on('data', async chunk => {
   inputBuffer = Buffer.concat([inputBuffer, chunk]);
   while (inputBuffer.length >= 4) {
     const msgLen = inputBuffer.readUInt32LE(0);
+    if (msgLen === 0 || msgLen > MAX_MESSAGE_BYTES) {
+      inputBuffer = Buffer.alloc(0);
+      sendNativeMessage({ ok: false, error: 'Invalid native message length' });
+      break;
+    }
     if (inputBuffer.length < 4 + msgLen) break;
     const msgBytes = inputBuffer.subarray(4, 4 + msgLen);
     inputBuffer = inputBuffer.subarray(4 + msgLen);
@@ -113,7 +123,14 @@ process.stdin.on('data', async chunk => {
       } else if (message.type === 'download' && message.url) {
         const result = await queryDesktop('jobs', {
           method: 'POST',
-          body: JSON.stringify({ url: message.url, name: message.name, mode: message.mode || 'auto', referer: message.referer })
+          body: JSON.stringify({
+            url: message.url,
+            name: message.name,
+            mode: message.mode || 'auto',
+            referer: message.referer,
+            origin: message.origin,
+            userAgent: message.userAgent
+          })
         });
         sendNativeMessage(result.ok ? { ok: true, id: result.data.id } : { ok: false, error: result.data.error || 'Failed to add download' });
       } else {

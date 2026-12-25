@@ -25,6 +25,7 @@ export function mediaMode(url, requested = 'auto') {
     return 'direct';
   }
   if (requested === 'auto' && isTorrentUrl(url)) return 'torrent';
+  if (requested === 'auto' && /\.(?:m3u8|mpd)$/i.test(parsed.pathname)) return 'video';
   const host = parsed.hostname.toLowerCase();
   if (host === 'youtu.be' || ((host === 'youtube.com' || host.endsWith('.youtube.com')) && /^\/(watch|shorts|live|embed)(\/|$)/.test(parsed.pathname))) return 'video';
   if ((host === 'noodlemagazine.com' || host.endsWith('.noodlemagazine.com')) && parsed.pathname.startsWith('/watch/')) return 'video';
@@ -373,7 +374,7 @@ function fallbackTitleFromUrl(rawUrl) {
 
 function sanitizeOutputStem(value) {
   return String(value || '')
-    .replace(/\.(?:mp4|mkv|webm|mov|m4v|flv|avi)$/i, '')
+    .replace(/\.(?:mp4|mkv|webm|mov|m4v|flv|avi|m3u8|mpd)$/i, '')
     .replace(/[<>:"/\\|?*\u0000-\u001f%]/g, '_')
     .replace(/[. ]+$/, '')
     .slice(0, 120);
@@ -404,6 +405,23 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
   const input = mediaInput(url, { mediaUrl, userAgent, referer, origin });
   const source = mediaSource(input);
   const runInspect = async (targetUrl, ref, orig) => {
+    // Direct media requests can block inside a bundled extractor subprocess.
+    // Keep the network connection in PIDM so cancellation also closes the
+    // upstream socket when Windows cannot stop the full child process tree.
+    if (command || !/\.(?:mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.test(targetUrl)) {
+      return extract(targetUrl, ref, orig);
+    }
+    signal.throwIfAborted();
+    const relay = await startStreamRelay({ referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, signal });
+    try {
+      signal.throwIfAborted();
+      const result = await extract(relay.proxyUrl(targetUrl, 'source.mp4'));
+      return { ...result, title: fallbackTitleFromUrl(targetUrl) };
+    } finally {
+      await relay.close();
+    }
+  };
+  const extract = async (targetUrl, ref, orig) => {
     let info;
     let formats;
     await runEngine([
@@ -421,9 +439,22 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
   };
 
   const inspectWithRelayFallback = async (targetUrl, ref, orig, knownTitle = null) => {
+    if (!command && /\.m3u8(?:$|[?#])/i.test(targetUrl)) {
+      try {
+        const hls = await inspectHlsStream(targetUrl, {
+          referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, mergingAvailable: ffmpegAvailable(), signal
+        });
+        return { ...hls, title: knownTitle || fallbackTitleFromUrl(input.url),
+          resolvedMediaUrl: targetUrl, resolvedReferer: ref, resolvedOrigin: orig };
+      } catch {
+        signal.throwIfAborted();
+        // Keep extractor support for nonstandard endpoints.
+      }
+    }
     try {
       return await runInspect(targetUrl, ref, orig);
     } catch (err) {
+      signal.throwIfAborted();
       if (!command && /\.(?:mp4|webm|m4v|mov|mkv|flv)(?:$|[?#])/i.test(targetUrl)) {
         const directOk = await probeStreamReadable(targetUrl, {
           referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, signal, rangeZero: true
@@ -440,7 +471,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
           };
         }
       }
-      if (!command && RELAY_TRIGGER_ERROR.test(err.message) && /\.(?:m3u8)(?:$|[?#])/i.test(targetUrl)) {
+      if (!command && (/\.m3u8(?:$|[?#])/i.test(targetUrl) || (input.mediaUrl && /Unsupported URL|manifest|m3u8/i.test(err.message)))) {
         try {
           const hls = await inspectHlsStream(targetUrl, {
             referer: ref, origin: orig, userAgent: input.userAgent, isUrlAllowed, mergingAvailable: ffmpegAvailable(), signal
@@ -499,7 +530,7 @@ export async function inspectMedia(url, { mediaUrl, userAgent, referer, origin, 
   }
 }
 
-export async function downloadMedia(url, { root, signal, quality = 'best', fragments = 4, referer, origin, userAgent, pageUrl, preferredTitle, isUrlAllowed, onResolved = () => {}, onProgress = () => {}, onTitle = () => {}, onDetail = () => {}, command, commandPrefix }) {
+export async function downloadMedia(url, { root, signal, quality = 'best', hls = false, fragments = 4, referer, origin, userAgent, pageUrl, preferredTitle, isUrlAllowed, onResolved = () => {}, onProgress = () => {}, onTitle = () => {}, onDetail = () => {}, command, commandPrefix }) {
   if (!Number.isInteger(fragments) || fragments < 1 || fragments > 4) throw new Error('Video fragment connections must be 1-4');
   const merging = ffmpegAvailable();
   if (videoQuality(quality) !== 'best' && !merging) throw new Error('Quality selection needs FFmpeg. Run npm run setup:ffmpeg');
@@ -539,9 +570,28 @@ export async function downloadMedia(url, { root, signal, quality = 'best', fragm
   };
 
   let reportedPath;
-  try {
+  const playlist = hls || /\.m3u8(?:$|[?#])/i.test(url);
+  if (!command && playlist) {
+    // Route playlists and all their relative resources through the same
+    // scoped relay so the chosen media headers and byte ranges stay intact.
+    const relay = await startStreamRelay({
+      signal,
+      referer, origin, userAgent, isUrlAllowed,
+      refreshStream: pageUrl && pageUrl !== url ? async ({ signal: refreshSignal }) => {
+        const found = await discoverStreamInHtml(pageUrl, { userAgent, referer, isUrlAllowed, signal: refreshSignal });
+        if (found?.mediaUrl) onResolved(found);
+        return found;
+      } : undefined
+    });
+    try {
+      onDetail('Reading HLS playlist and downloading segments...');
+      const stem = sanitizeOutputStem(preferredTitle || fallbackTitleFromUrl(pageUrl || url)) || 'video';
+      reportedPath = await runDownloadEngine(relay.proxyUrl(url, 'playlist.m3u8'), [], stem);
+    } finally { await relay.close(); }
+  } else try {
     reportedPath = await runDownloadEngine(url, browserHeaders({ referer, origin, userAgent, targetUrl: url }), null);
   } catch (error) {
+    signal.throwIfAborted();
     if (command || !RELAY_TRIGGER_ERROR.test(error.message) || !/^https?:/i.test(url)) throw error;
 
     let workingUrl = url;
@@ -570,6 +620,7 @@ export async function downloadMedia(url, { root, signal, quality = 'best', fragm
     if (!readable) throw error;
 
     const relay = await startStreamRelay({
+      signal,
       referer: workingRef,
       origin: workingOrig,
       userAgent,

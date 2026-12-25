@@ -22,6 +22,7 @@ Use GitHub Releases for installer assets instead of committing generated EXEs in
 | Electron | 45.0.0 | Electron's MIT license plus Chromium and other component notices shipped with its runtime |
 | yt-dlp Windows executable | 2026.10.21 | The project's source is Unlicense; its PyInstaller release executable contains GPLv3+ code and has separate redistribution requirements |
 | FFmpeg / FFprobe, Gyan essentials build | 9.0.2 | The selected build identifies itself as GPLv3; its source revision is `946fcce07b` |
+| aria2 | 1.37.0 | See the bundled COPYING, LICENSE.OpenSSL and AUTHORS notices. |
 
 The installers are configured to retain Electron's runtime notices and the Gyan build's `LICENSE` and `README.txt`. [THIRD-PARTY-NOTICES.txt](../distribution/THIRD-PARTY-NOTICES.txt) records component links. `prepare-release.cjs` copies PIDM's MIT license into the installer distribution resources for new builds.
 

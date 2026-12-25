@@ -129,6 +129,22 @@ let pendingName = null;
 let dialogToken = 0;
 let pollTimer = null;
 let activeJobId = null;
+const contentSettings = { integrationEnabled: true, mediaHover: true, linkHover: true };
+try {
+  chrome.storage?.local?.get(contentSettings).then(stored => {
+    if (stored && typeof stored === 'object') Object.assign(contentSettings, stored);
+  }).catch(() => {});
+  chrome.storage?.onChanged?.addListener((changes, area) => {
+    if (area !== 'local') return;
+    for (const key of ['integrationEnabled', 'mediaHover', 'linkHover']) {
+      if (changes[key] && typeof changes[key].newValue === 'boolean') contentSettings[key] = changes[key].newValue;
+    }
+    if (contentSettings.integrationEnabled === false) {
+      button.style.display = 'none';
+      bar.style.display = 'none';
+    }
+  });
+} catch {}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -395,7 +411,11 @@ function updateProgress(job) {
 function openAppButton() {
   const open = el('button', 'pidm-btn', 'Open PIDM');
   open.type = 'button';
-  open.addEventListener('click', () => { try { window.open('http://127.0.0.1:17341/', '_blank'); } catch {} });
+  open.addEventListener('click', () => {
+    Promise.resolve(chrome.runtime?.sendMessage?.({ type: 'open-manager' }))
+      .then(res => { if (!res?.ok) throw new Error('offline'); })
+      .catch(() => { try { window.open('http://127.0.0.1:17341/', '_blank', 'noopener,noreferrer'); } catch {} });
+  });
   return open;
 }
 
@@ -875,7 +895,14 @@ async function handleRuntimeMessage(message) {
   }
 }
 
-chrome.runtime.onMessage.addListener(message => handleRuntimeMessage(message));
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type === 'pidm-confirm-download') {
+    if (window !== window.top) return;
+    handleRuntimeMessage(message).then(() => respond({ shown: true }), () => respond({ shown: false }));
+    return true;
+  }
+  return handleRuntimeMessage(message);
+});
 
 barDismiss.addEventListener('click', () => {
   bar.style.display = 'none';
@@ -893,15 +920,19 @@ barDownload.addEventListener('click', () => {
 });
 
 document.addEventListener('pointerover', event => {
+  if (contentSettings.integrationEnabled === false) {
+    button.style.display = 'none';
+    return;
+  }
   if (button.contains(event.target) || bar.contains(event.target) || overlay.contains(event.target)) return;
   clearTimeout(feedbackTimer);
   const target = event.target instanceof Element ? event.target : null;
-  const media = target?.closest('video,audio') || [...document.querySelectorAll('video,audio')].find(candidate => {
+  const media = contentSettings.mediaHover !== false ? (target?.closest('video,audio') || [...document.querySelectorAll('video,audio')].find(candidate => {
     const bounds = candidate.getBoundingClientRect();
     return bounds.width > 0 && bounds.height > 0 && event.clientX >= bounds.left && event.clientX <= bounds.right && event.clientY >= bounds.top && event.clientY <= bounds.bottom;
-  });
-  const image = !media ? (target instanceof HTMLImageElement ? target : target?.closest('img')) : null;
-  const rawLink = !media && !image ? target?.closest('a[href]') : null;
+  })) : null;
+  const image = !media && contentSettings.mediaHover !== false ? (target instanceof HTMLImageElement ? target : target?.closest('img')) : null;
+  const rawLink = !media && !image && contentSettings.linkHover !== false ? target?.closest('a[href]') : null;
   const link = isDownloadableLink(rawLink) ? rawLink : null;
   if (!media && !image && !link) {
     button.style.display = 'none';
